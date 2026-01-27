@@ -1,0 +1,4 @@
+gradio
+pandas
+rapidfuzz
+llama-index
