@@ -2,6 +2,20 @@
 
 FootyApp is a lightweight football analytics agent that can answer natural language questions over a local SQLite match database. It includes a Gradio UI for Hugging Face Spaces.
 
+## Code Overview
+The codebase is organized into small modules under `core/` and a thin UI layer:
+- `core/config.py`: Centralized paths and defaults (data dir, DB path, default league).
+- `core/ingest.py`: CSV ingestion and SQLite schema creation. Handles date normalization and batch inserts.
+- `core/db.py`: Query helpers for common match retrieval (head-to-head, season matches, team record).
+- `core/analysis.py`: Pure analysis helpers (head-to-head summaries, season table, league H2H aggregation).
+- `core/query_analysis.py`: Lightweight NLP utilities to detect teams and years in queries.
+- `core/llm.py`: LLM integration (tool selection, planning prompts, text answer generation).
+- `core/planning.py`: Multi-step plan execution with argument resolution and defaults.
+- `core/agent.py`: Orchestrates query handling (LLM planner, keyword fallback, tool dispatch).
+- `core/summary.py`: Builds compact analysis payloads for LLM answer generation.
+- `app.py`: Gradio UI for querying and displaying answers.
+- `test.py`: Minimal CLI runner for quick local testing.
+
 ## What’s Included
 - `core/` modular library (ingest, DB queries, analysis, planner/agent, LLM utilities)
 - `app.py` Gradio UI for HF Spaces
