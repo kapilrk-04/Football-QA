@@ -1,7 +1,9 @@
 import sqlite3
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional, Tuple
 
-from .config import DB_PATH, TABLE_NAME
+from .config import DB_PATH, FIXTURES_TABLE, TABLE_NAME
+
 
 
 def get_unique_teams(db_file: str = DB_PATH) -> List[str]:
@@ -11,10 +13,15 @@ def get_unique_teams(db_file: str = DB_PATH) -> List[str]:
     SELECT DISTINCT HomeTeam FROM matches
     UNION
     SELECT DISTINCT AwayTeam FROM matches
-    ORDER BY HomeTeam;
     """
-    cur.execute(query)
-    teams = [row[0] for row in cur.fetchall()]
+    # Clubs that only appear in fixtures (e.g. newly promoted) are teams too.
+    if table_exists(db_file, FIXTURES_TABLE):
+        query += f"""
+    UNION SELECT DISTINCT HomeTeam FROM {FIXTURES_TABLE}
+    UNION SELECT DISTINCT AwayTeam FROM {FIXTURES_TABLE}
+    """
+    cur.execute(query + " ORDER BY 1;")
+    teams = [row[0] for row in cur.fetchall() if row[0]]
     conn.close()
     return teams
 
@@ -157,3 +164,73 @@ def season_matches(
     rows = cur.fetchall()
     conn.close()
     return rows
+
+
+def _utc_iso(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _fixture_rows(
+    db_file: str,
+    where: str,
+    params: List[Any],
+    team: Optional[str],
+    opponent: Optional[str],
+    league_name: Optional[str],
+    order: str,
+    limit: int,
+) -> List[Dict[str, Any]]:
+    if not table_exists(db_file, FIXTURES_TABLE):
+        return []
+    if team:
+        where += " AND (HomeTeam = ? OR AwayTeam = ?)"
+        params += [team, team]
+    if opponent:
+        where += " AND (HomeTeam = ? OR AwayTeam = ?)"
+        params += [opponent, opponent]
+    if league_name:
+        where += " AND league_name = ?"
+        params.append(league_name)
+    conn = sqlite3.connect(db_file)
+    conn.row_factory = sqlite3.Row
+    rows = conn.execute(
+        f"""
+        SELECT Date, kickoff_utc, league_name, season, HomeTeam, AwayTeam, status, FTHG, FTAG, updated_at
+        FROM {FIXTURES_TABLE}
+        WHERE {where}
+        ORDER BY {order}
+        LIMIT ?
+        """,
+        tuple(params) + (limit,),
+    ).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def upcoming_fixtures(
+    team: Optional[str] = None,
+    opponent: Optional[str] = None,
+    league_name: Optional[str] = None,
+    limit: int = 5,
+    db_file: str = DB_PATH,
+    now: Optional[datetime] = None,
+) -> List[Dict[str, Any]]:
+    """Scheduled matches from now on, soonest first. Empty if the ingestion
+    pipeline has never filled the fixtures table."""
+    now = now or datetime.now(timezone.utc)
+    # Use the kick-off time when known; otherwise fall back to the date.
+    where = (
+        "status = 'SCHEDULED' AND "
+        "((kickoff_utc IS NOT NULL AND kickoff_utc >= ?) OR (kickoff_utc IS NULL AND Date >= ?))"
+    )
+    params: List[Any] = [_utc_iso(now), now.astimezone(timezone.utc).date().isoformat()]
+    return _fixture_rows(db_file, where, params, team, opponent, league_name, "Date, kickoff_utc", limit)
+
+
+def has_fixture_data(db_file: str = DB_PATH) -> bool:
+    if not table_exists(db_file, FIXTURES_TABLE):
+        return False
+    conn = sqlite3.connect(db_file)
+    found = conn.execute(f"SELECT 1 FROM {FIXTURES_TABLE} LIMIT 1").fetchone() is not None
+    conn.close()
+    return found

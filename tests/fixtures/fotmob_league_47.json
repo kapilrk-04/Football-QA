@@ -1,0 +1,22 @@
+{
+  "details": {"id": 47, "name": "Premier League"},
+  "fixtures": {
+    "allMatches": [
+      {"id": "4813374", "round": 1,
+       "home": {"name": "Liverpool", "shortName": "Liverpool", "id": "8650"},
+       "away": {"name": "AFC Bournemouth", "shortName": "Bournemouth", "id": "8678"},
+       "status": {"utcTime": "2025-08-15T19:00:00.000Z", "finished": true, "started": true,
+                  "cancelled": false, "scoreStr": "4 - 2", "reason": {"short": "FT", "long": "Full-Time"}}},
+      {"id": "4813380", "round": 2,
+       "home": {"name": "Wolverhampton Wanderers", "shortName": "Wolves", "id": "8602"},
+       "away": {"name": "Brighton & Hove Albion", "shortName": "Brighton", "id": "10204"},
+       "status": {"utcTime": "2026-12-20T14:00:00.000Z", "finished": false, "started": true,
+                  "cancelled": false, "scoreStr": "1 - 0"}},
+      {"id": "4813390", "round": 3,
+       "home": {"name": "Tottenham Hotspur", "shortName": "Spurs", "id": "8586"},
+       "away": {"name": "Chelsea", "shortName": "Chelsea", "id": "8455"},
+       "status": {"utcTime": "2026-12-27T17:30:00.000Z", "finished": false, "started": false,
+                  "cancelled": true, "reason": {"short": "PP", "long": "Postponed"}}}
+    ]
+  }
+}

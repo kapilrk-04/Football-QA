@@ -1,0 +1,72 @@
+# Questions the smoke test sends through the real agent (real model, real DB).
+#
+# Every expected value is a settled historical fact, checked against the
+# bundled database, so cases don't change as new seasons are ingested.
+#
+# Fields:
+#   id                   unique name
+#   question             one question, or
+#   turns                a conversation; the checks apply to the last answer
+#   skills_any           at least one of these skills must be called (anywhere in the conversation)
+#   answer_contains      every string must appear in the final answer (case-insensitive)
+#   answer_matches       every regex must match the final answer (case-insensitive)
+#   answer_not_contains  none of these may appear (catches answers from memory)
+#   needs_fixtures       skip unless the ingestion pipeline has loaded fixtures
+
+- id: invincibles
+  question: What was Arsenal's record in the 2003-04 Premier League?
+  skills_any: [team_record, league_table]
+  answer_contains: ["26", "12"]
+
+- id: covid_season
+  question: Who won La Liga in 2019-20, and with how many points?
+  skills_any: [league_table]
+  answer_contains: ["Real Madrid", "87"]
+
+- id: biggest_win
+  question: What is Liverpool's biggest ever league win?
+  skills_any: [match_search]
+  answer_contains: ["9-0", "Bournemouth"]
+
+- id: last_away_win
+  question: Before 2023, when did Arsenal last beat Chelsea away from home?
+  skills_any: [match_search, head_to_head]
+  answer_matches: ['2022-11-06|6(th)? nov(ember)?,? 2022|nov(ember)? 6(th)?,? 2022']
+
+- id: goals_per_league
+  question: Which of the five leagues had the most goals per game in 2022-23?
+  skills_any: [league_stats]
+  answer_contains: ["Bundesliga", "3.17"]
+
+- id: misspelled_team
+  question: How many points did Manchester Untied get in 2012-2013?
+  skills_any: [team_record, league_table]
+  answer_contains: ["89"]
+
+- id: strictest_referee
+  question: Up to June 2024, which Premier League referee with at least 100 games gave the most cards per game?
+  skills_any: [referee_stats, sql_query]
+  answer_contains: ["Coote"]
+
+- id: comebacks_sql
+  question: In the 2015-16 Premier League, which team won the most matches after trailing at half-time?
+  skills_any: [sql_query, match_search]
+  answer_contains: ["West Ham"]
+
+- id: follow_up
+  turns:
+    - Show me the top three of the 2003-04 Premier League table.
+    - How many points did the team in second place get?
+  skills_any: [league_table]
+  answer_contains: ["79"]
+
+- id: out_of_scope_players
+  question: Who was Arsenal's top scorer in 2003-04?
+  answer_matches: ['player|scorer']
+  answer_not_contains: ["Henry"]
+
+- id: next_fixture
+  question: When do Arsenal play next?
+  needs_fixtures: true
+  skills_any: [upcoming_fixtures]
+  answer_contains: ["Arsenal"]

@@ -188,3 +188,59 @@ def build_league_h2h(rows: Iterable[Row], focus_team: Optional[str] = None) -> D
         "focus_team": focus_team,
         "h2h_list": h2h_list,
     }
+
+
+# --- helpers shared by skills ------------------------------------------------
+
+MATCH_COLUMNS = "Date, league_name, HomeTeam, AwayTeam, FTHG, FTAG, FTR"
+
+
+def from_team_view(row: Dict[str, Any], team: str) -> Dict[str, Any]:
+    """One match as seen by `team`: venue, opponent, goals for/against, W/D/L."""
+    home = row["HomeTeam"] == team
+    gf, ga = (row["FTHG"], row["FTAG"]) if home else (row["FTAG"], row["FTHG"])
+    gf, ga = int(gf), int(ga)
+    return {
+        "date": row["Date"],
+        "league": row.get("league_name"),
+        "venue": "home" if home else "away",
+        "opponent": row["AwayTeam"] if home else row["HomeTeam"],
+        "score": f"{row['FTHG']}-{row['FTAG']}",
+        "goals_for": gf,
+        "goals_against": ga,
+        "result": "W" if gf > ga else "L" if gf < ga else "D",
+    }
+
+
+def summarize_results(views: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
+    """W/D/L, goals and points over matches already converted by from_team_view."""
+    views = list(views)
+    played = len(views)
+    wins = sum(v["result"] == "W" for v in views)
+    draws = sum(v["result"] == "D" for v in views)
+    losses = played - wins - draws
+    gf = sum(v["goals_for"] for v in views)
+    ga = sum(v["goals_against"] for v in views)
+    points = 3 * wins + draws
+    return {
+        "played": played,
+        "wins": wins,
+        "draws": draws,
+        "losses": losses,
+        "goals_for": gf,
+        "goals_against": ga,
+        "goal_diff": gf - ga,
+        "points": points,
+        "points_per_game": round(points / played, 2) if played else None,
+        "win_pct": round(100 * wins / played, 1) if played else None,
+        "clean_sheets": sum(v["goals_against"] == 0 for v in views),
+        "failed_to_score": sum(v["goals_for"] == 0 for v in views),
+    }
+
+
+def venue_clause(team: str, venue: Optional[str] = "all") -> Tuple[str, List[str]]:
+    if venue == "home":
+        return " AND HomeTeam = ?", [team]
+    if venue == "away":
+        return " AND AwayTeam = ?", [team]
+    return " AND (HomeTeam = ? OR AwayTeam = ?)", [team, team]

@@ -69,3 +69,26 @@ def analyze_query(user_query: str, teams: Sequence[str]) -> QueryContext:
         start_date=start_date,
         end_date=end_date,
     )
+
+
+def infer_league_from_query(user_query: str) -> Optional[str]:
+    q = user_query.lower()
+    aliases = {
+        "premier league": "premier-league",
+        "epl": "premier-league",
+        "england": "premier-league",
+        "la liga": "la-liga",
+        "laliga": "la-liga",
+        "spain": "la-liga",
+        "serie a": "serie-a",
+        "italy": "serie-a",
+        "bundesliga": "bundesliga",
+        "germany": "bundesliga",
+        "ligue 1": "ligue-1",
+        "ligue1": "ligue-1",
+        "france": "ligue-1",
+    }
+    for key, val in aliases.items():
+        if key in q:
+            return val
+    return None
