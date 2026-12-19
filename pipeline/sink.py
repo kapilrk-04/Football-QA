@@ -20,7 +20,7 @@ from typing import Iterable
 from core.config import FIXTURES_TABLE, TABLE_NAME
 
 from .schema import STAT_COLUMNS, MatchRecord, utc_now_iso
-from .teams import TeamResolver
+from core.teams import TeamResolver
 
 log = logging.getLogger(__name__)
 
@@ -50,9 +50,11 @@ class WriteResult:
 class SqliteSink:
     def __init__(self, db_path: str, table: str = TABLE_NAME) -> None:
         self.table = table
-        self.conn = sqlite3.connect(db_path)
+        self.conn = sqlite3.connect(db_path, timeout=30)
+        # WAL lets the web app keep reading while the consumer writes.
+        self.conn.execute("PRAGMA journal_mode=WAL")
         self.migrate()
-        self.teams = TeamResolver.from_db(self.conn, table)
+        self.teams = TeamResolver.from_db(self.conn, (table, FIXTURES_TABLE))
         self._upsert_sql = self._build_upsert()
         self._fixture_sql = self._build_fixture_upsert()
 

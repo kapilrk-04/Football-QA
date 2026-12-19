@@ -1,6 +1,7 @@
-gradio
+gradio>=6,<7
+openai>=1.40
 pandas
+pyyaml
 rapidfuzz
-llama-index
 requests
 confluent-kafka

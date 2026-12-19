@@ -5,9 +5,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from core.agent import run_agent_query
-from core.db import get_unique_teams, live_matches, upcoming_fixtures
-from core.planning import execute_plan
+from core.agent import FootballAgent
+from core.db import get_unique_teams, upcoming_fixtures
 from pipeline.schema import MatchRecord
 from pipeline.sink import SqliteSink
 
@@ -128,8 +127,6 @@ def season(db):
         rec("Arsenal", "Man City", NOW + timedelta(days=11)),
         rec("Chelsea", "Arsenal", NOW + timedelta(days=30)),
         rec("Sunderland", "Liverpool", NOW + timedelta(days=2)),
-        rec("Man City", "Chelsea", NOW - timedelta(minutes=50), "LIVE", (0, 2)),
-        rec("Liverpool", "Chelsea", NOW - timedelta(days=1), "LIVE", (3, 3)),  # stale: pipeline stopped
         rec("Inter", "Milan", NOW + timedelta(days=5), league="serie-a"),
     ])
     return db
@@ -149,51 +146,37 @@ def test_upcoming_filters(season):
     assert len(upcoming_fixtures(limit=2, db_file=season, now=NOW)) == 2
 
 
-def test_live_excludes_stale_rows(season):
-    rows = live_matches(db_file=season, now=NOW)
-    assert [(r["HomeTeam"], r["FTHG"], r["FTAG"]) for r in rows] == [("Man City", 0, 2)]
-
-
 def test_queries_without_fixtures_table(db):
-    assert upcoming_fixtures(db_file=db) == [] and live_matches(db_file=db) == []
+    assert upcoming_fixtures(db_file=db) == []
 
 
 def test_fixture_only_teams_are_known_to_the_agent(season):
     assert "Sunderland" in get_unique_teams(season)
 
 
-# --- agent -----------------------------------------------------------------
+# --- agent (keyword mode; the LLM loop is tested in test_agent.py) ----------
 
-@pytest.mark.parametrize("query,tool,team,opponent", [
-    ("When do Arsenal play next?", "upcoming_fixtures", "Arsenal", None),
-    ("Next match between Chelsea and Arsenal", "upcoming_fixtures", "Chelsea", "Arsenal"),
-    ("Upcoming Liverpool fixtures", "upcoming_fixtures", "Liverpool", None),
-    ("Is Man City playing live?", "live_matches", "Man City", None),
+@pytest.mark.parametrize("query,team,opponent", [
+    ("When do Arsenal play next?", "Arsenal", None),
+    ("Next match between Chelsea and Arsenal", "Chelsea", "Arsenal"),
+    ("Upcoming Liverpool fixtures", "Liverpool", None),
 ])
-def test_agent_routes_fixture_questions(season, query, tool, team, opponent):
-    out = run_agent_query(query, use_llm=False, db_file=season)
-    assert out["tool"] == tool
+def test_keyword_agent_routes_fixture_questions(season, query, team, opponent):
+    out = FootballAgent(db_file=season, client=None).ask(query)
+    call = out.tool_calls[0]
+    assert call.name == "upcoming_fixtures" and out.mode == "keyword"
     # team/opponent is a symmetric filter, so only the pair matters
-    assert {out["args"].get("team"), out["args"].get("opponent")} == {team, opponent}
-    assert out["result"], out
+    assert {call.arguments.get("team"), call.arguments.get("opponent")} == {team, opponent}
+    assert call.result["fixtures"], call.result
 
 
-def test_agent_answers_next_head_to_head_fixture(season):
-    out = run_agent_query("When do Arsenal play against Chelsea next?", use_llm=False, db_file=season)
-    assert [(r["HomeTeam"], r["AwayTeam"]) for r in out["result"]] == [("Chelsea", "Arsenal")]
+def test_keyword_agent_answers_next_meeting(season):
+    out = FootballAgent(db_file=season, client=None).ask("When do Arsenal play against Chelsea next?")
+    fixtures = out.tool_calls[0].result["fixtures"]
+    assert [(f["home"], f["away"]) for f in fixtures] == [("Chelsea", "Arsenal")]
+    assert "Chelsea" in out.answer
 
 
-def test_liverpool_is_not_mistaken_for_live(season):
-    out = run_agent_query("Liverpool record", use_llm=False, db_file=season)
-    assert out["tool"] == "team_record"
-
-
-def test_agent_reports_missing_fixture_data(db):
-    out = run_agent_query("When do Arsenal play next?", use_llm=False, db_file=db)
-    assert "No fixture data" in out["error"]
-
-
-def test_planner_can_call_fixture_tools(season):
-    out = execute_plan({"plan": [{"call": "upcoming_fixtures", "args": {"team": "Arsenal", "limit": 1, "db_file": season}}]})
-    assert out["outputs"][0][0]["HomeTeam"] == "Liverpool"
-    assert "now_utc" in out["analysis"][0]
+def test_missing_fixture_data_is_reported(db):
+    out = FootballAgent(db_file=db, client=None).ask("When do Arsenal play next?")
+    assert "no fixture data" in out.tool_calls[0].result["error"]

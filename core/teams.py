@@ -1,15 +1,15 @@
-"""Map each source's team names onto the names already in the DB.
+"""Map any spelling of a club onto the name used in the DB.
 
-The agent looks teams up by name, so "Manchester United FC" (football-data.org)
-and "Man United" (the DB) must end up as the same string. Resolution order:
-explicit alias -> exact match after normalization -> conservative fuzzy match.
-A name that matches nothing (e.g. a newly promoted club) is kept, tidied up.
+Used in two places: the ingestion sink ("Manchester United FC" from
+football-data.org -> "Man United") and the agent's skills (whatever the user
+or the LLM typed -> the DB name). Resolution order: explicit alias -> exact
+match after normalization -> conservative fuzzy match.
 """
 import logging
 import re
 import sqlite3
 import unicodedata
-from typing import Dict, Iterable, List, Optional, Set
+from typing import Dict, Iterable, List, Optional, Sequence, Set
 
 try:
     from rapidfuzz import fuzz, process
@@ -82,6 +82,13 @@ ALIASES: Dict[str, str] = {
     "cologne": "FC Koln",
     "hamburger": "Hamburg",
     # Ligue 1
+    # Nicknames people type
+    "barca": "Barcelona",
+    "atleti": "Ath Madrid",
+    "juve": "Juventus",
+    "bayern": "Bayern Munich",
+    "bvb": "Dortmund",
+    "man u": "Man United",
     "paris saint germain": "Paris SG",
     "psg": "Paris SG",
     "olympique marseille": "Marseille",
@@ -127,15 +134,17 @@ class TeamResolver:
                 self.add_known(league, n)
 
     @classmethod
-    def from_db(cls, conn: sqlite3.Connection, table: str = "matches") -> "TeamResolver":
+    def from_db(cls, conn: sqlite3.Connection, tables: Sequence[str] = ("matches", "fixtures")) -> "TeamResolver":
         known: Dict[str, List[str]] = {}
-        try:
-            rows = conn.execute(
-                f'SELECT DISTINCT league_name, HomeTeam FROM "{table}" '
-                f'UNION SELECT DISTINCT league_name, AwayTeam FROM "{table}"'
-            ).fetchall()
-        except sqlite3.OperationalError:
-            rows = []
+        rows: List = []
+        for table in tables:
+            try:
+                rows += conn.execute(
+                    f'SELECT DISTINCT league_name, HomeTeam FROM "{table}" '
+                    f'UNION SELECT DISTINCT league_name, AwayTeam FROM "{table}"'
+                ).fetchall()
+            except sqlite3.OperationalError:
+                pass  # table not created yet
         for league, team in rows:
             if team:
                 known.setdefault(league, []).append(team)
@@ -146,12 +155,12 @@ class TeamResolver:
         self._known.setdefault(league, {}).setdefault(key, name)
         self._known[None].setdefault(key, name)
 
-    def resolve(self, league: str, *names: str) -> str:
-        """Return the DB name for a team given every name the source offers."""
+    def match(self, league: Optional[str], *names: str) -> Optional[str]:
+        """The DB name for a team, or None if nothing matches confidently."""
         candidates = [n for n in names if n]
         if not candidates:
-            raise ValueError("no team name given")
-        league_known = self._known.get(league, {})
+            return None
+        league_known = self._known.get(league, {}) if league else {}
         normalized = [normalize(n) for n in candidates]
 
         for key in normalized:
@@ -172,11 +181,34 @@ class TeamResolver:
                     match = process.extractOne(key, list(pool), scorer=fuzz.ratio, score_cutoff=self.fuzzy_cutoff)
                     if match:
                         return pool[match[0]]
+        return None
 
+    def suggest(self, name: str, limit: int = 3) -> List[str]:
+        """Closest known names, for an error message the caller can act on."""
+        if process is None:
+            return []
+        # Search the aliases too, so "Manchester Untied" finds "Man United".
+        pool = {**{k: v for k, v in _ALIASES.items()}, **self._known[None]}
+        hits = process.extract(normalize(name), list(pool), scorer=fuzz.WRatio, limit=limit * 3, score_cutoff=60)
+        out: List[str] = []
+        for key, _score, _idx in hits:
+            if pool[key] not in out:
+                out.append(pool[key])
+        return out[:limit]
+
+    def resolve(self, league: str, *names: str) -> str:
+        """Like match(), but an unknown team is kept (and remembered) rather
+        than rejected: used by the ingestion sink for newly promoted clubs."""
+        found = self.match(league, *names)
+        if found:
+            return found
+        candidates = [n for n in names if n]
+        if not candidates:
+            raise ValueError("no team name given")
         # Unknown team: prefer the source's short name, then the full one.
         chosen = candidates[1] if len(candidates) > 1 and len(candidates[1]) > 3 else candidates[0]
         if chosen not in self._warned:
             self._warned.add(chosen)
-            log.warning("team %r (%s) not in DB; storing as-is. Add an alias in pipeline/teams.py if this is a known club.", chosen, league)
+            log.warning("team %r (%s) not in DB; storing as-is. Add an alias in core/teams.py if this is a known club.", chosen, league)
         self.add_known(league, chosen)
         return chosen

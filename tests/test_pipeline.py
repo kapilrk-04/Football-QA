@@ -11,7 +11,7 @@ from pipeline.sink import SqliteSink
 from pipeline.sources.football_data_co_uk import FootballDataCoUkSource, season_code
 from pipeline.sources.football_data_org import FootballDataOrgSource
 from pipeline.sources.fotmob import FotMobSource
-from pipeline.teams import TeamResolver
+from core.teams import TeamResolver
 
 FIXTURES = Path(__file__).parent / "fixtures"
 SEASON = "2025-2026"

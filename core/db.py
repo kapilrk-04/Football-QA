@@ -1,12 +1,9 @@
 import sqlite3
-from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional, Tuple
 
 from .config import DB_PATH, FIXTURES_TABLE, TABLE_NAME
 
-# A match marked live whose kick-off is older than this is treated as stale
-# (the pipeline stopped before it saw the final whistle).
-LIVE_WINDOW = timedelta(hours=4)
 
 
 def get_unique_teams(db_file: str = DB_PATH) -> List[str]:
@@ -228,20 +225,6 @@ def upcoming_fixtures(
     )
     params: List[Any] = [_utc_iso(now), now.astimezone(timezone.utc).date().isoformat()]
     return _fixture_rows(db_file, where, params, team, opponent, league_name, "Date, kickoff_utc", limit)
-
-
-def live_matches(
-    team: Optional[str] = None,
-    league_name: Optional[str] = None,
-    limit: int = 20,
-    db_file: str = DB_PATH,
-    now: Optional[datetime] = None,
-) -> List[Dict[str, Any]]:
-    """Matches in progress, with the current score."""
-    now = now or datetime.now(timezone.utc)
-    where = "status = 'LIVE' AND kickoff_utc >= ? AND kickoff_utc <= ?"
-    params: List[Any] = [_utc_iso(now - LIVE_WINDOW), _utc_iso(now)]
-    return _fixture_rows(db_file, where, params, team, None, league_name, "kickoff_utc", limit)
 
 
 def has_fixture_data(db_file: str = DB_PATH) -> bool:
