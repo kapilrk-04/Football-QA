@@ -1,0 +1,39 @@
+{
+  "competition": {"id": 2021, "name": "Premier League", "code": "PL"},
+  "matches": [
+    {
+      "id": 537785, "utcDate": "2025-08-15T19:00:00Z", "status": "FINISHED", "matchday": 1,
+      "homeTeam": {"id": 64, "name": "Liverpool FC", "shortName": "Liverpool", "tla": "LIV"},
+      "awayTeam": {"id": 1044, "name": "AFC Bournemouth", "shortName": "Bournemouth", "tla": "BOU"},
+      "score": {"winner": "HOME_TEAM", "duration": "REGULAR",
+                "fullTime": {"home": 4, "away": 2}, "halfTime": {"home": 1, "away": 0}},
+      "referees": [{"id": 11605, "name": "Anthony Taylor", "type": "REFEREE", "nationality": "England"}]
+    },
+    {
+      "id": 537786, "utcDate": "2025-08-16T11:30:00Z", "status": "FINISHED", "matchday": 1,
+      "homeTeam": {"id": 58, "name": "Aston Villa FC", "shortName": "Aston Villa", "tla": "AVL"},
+      "awayTeam": {"id": 67, "name": "Newcastle United FC", "shortName": "Newcastle", "tla": "NEW"},
+      "score": {"fullTime": {"home": 0, "away": 0}, "halfTime": {"home": 0, "away": 0}},
+      "referees": []
+    },
+    {
+      "id": 537790, "utcDate": "2025-08-17T15:30:00Z", "status": "FINISHED", "matchday": 1,
+      "homeTeam": {"id": 66, "name": "Manchester United FC", "shortName": "Man United", "tla": "MUN"},
+      "awayTeam": {"id": 57, "name": "Arsenal FC", "shortName": "Arsenal", "tla": "ARS"},
+      "score": {"fullTime": {"home": 0, "away": 1}, "halfTime": {"home": 0, "away": 1}},
+      "referees": [{"id": 1, "name": "Simon Hooper", "type": "REFEREE"}]
+    },
+    {
+      "id": 538100, "utcDate": "2027-01-02T15:00:00Z", "status": "TIMED", "matchday": 20,
+      "homeTeam": {"id": 65, "name": "Manchester City FC", "shortName": "Man City", "tla": "MCI"},
+      "awayTeam": {"id": 351, "name": "Nottingham Forest FC", "shortName": "Nottingham", "tla": "NOT"},
+      "score": {"fullTime": {"home": null, "away": null}, "halfTime": {"home": null, "away": null}},
+      "referees": []
+    },
+    {
+      "id": 538200, "utcDate": "2027-05-01T14:00:00Z", "status": "SCHEDULED",
+      "homeTeam": {"id": null, "name": null}, "awayTeam": {"id": null, "name": null},
+      "score": {}
+    }
+  ]
+}

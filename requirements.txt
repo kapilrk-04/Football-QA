@@ -2,3 +2,5 @@ gradio
 pandas
 rapidfuzz
 llama-index
+requests
+confluent-kafka
