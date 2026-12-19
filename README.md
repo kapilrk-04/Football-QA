@@ -60,9 +60,9 @@ This creates `match_db.sqlite3` in `footyapp/`.
 The static CSVs stop at the end of 2024-25. The `pipeline/` package keeps the DB current by streaming matches from a data provider through Kafka into the same `matches` table the agent already queries.
 
 ```
- provider APIs ──► producer ──► Kafka topic "football.matches" ──► consumer ──► match_db.sqlite3 (matches)
- (pluggable         fetch +       (compacted, keyed by               validate,        upsert, finished
-  sources)          normalize      source:match_id)                  map team names   matches only)
+ provider APIs ──► producer ──► Kafka topic "football.matches" ──► consumer ──► match_db.sqlite3
+ (pluggable         fetch +       (compacted, keyed by               validate,      ├─ fixtures: every match, latest state
+  sources)          normalize      source:match_id)                  map names      └─ matches:  finished matches (history)
                                                       └─ bad messages ─► "football.matches.dlq"
 ```
 
@@ -102,9 +102,20 @@ Settings come from environment variables (`KAFKA_BOOTSTRAP_SERVERS`, `FOOTBALL_M
 - **Topic**: `football.matches` is log-compacted and keyed by `source:match_id`. It keeps the latest version of every match, so a new consumer group (`--group`) can rebuild a DB from scratch.
 - **Producer**: uses an idempotent producer (`acks=all`). In `--loop` mode it only re-publishes matches whose data changed since the last poll. It backs off on HTTP 429 and 5xx responses.
 - **Consumer**: commits offsets manually, only after the SQLite transaction commits. A crash replays the batch, and because the upsert is idempotent, replays are harmless. Messages that fail validation go to `football.matches.dlq` with `error` and `origin` headers.
-- **Sink** (`pipeline/sink.py`): writes **finished** matches only, because the analysis code expects a score. The first run adds the lineage columns `season`, `source`, `source_match_id`, `kickoff_utc` and `updated_at`, and a unique index on `(league_name, Date, HomeTeam, AwayTeam)`. Existing rows are untouched.
+- **Sink** (`pipeline/sink.py`) writes two tables in one transaction:
+  - `matches` gets **finished** matches only, because the analysis code expects a score. The first run adds the columns `season`, `source`, `source_match_id`, `kickoff_utc` and `updated_at`, and a unique index on `(league_name, Date, HomeTeam, AwayTeam)`. Existing rows are untouched.
+  - `fixtures` holds the latest state of **every** match: scheduled, live (with the current score), finished, postponed or cancelled. It's keyed on `(league_name, season, HomeTeam, AwayTeam)`, because each pairing happens once per league season. A rescheduled match therefore moves to its new date instead of leaving a stale row behind. The newest fetch wins, so a replayed old message can't roll a match back, and a finished match never goes back to live because one source lags another.
 - **Merging sources**: each column takes the newest non-null value, so a source without shots data never erases shots written by another source.
 - **Team names** (`pipeline/teams.py`): each provider's names are mapped onto the names already in the DB ("Manchester United FC" → "Man United", "1. FC Köln" → "FC Koln"). It tries aliases first, then normalized exact matches, then a strict fuzzy match. A club it can't place, such as a newly promoted one, is stored under the source's short name and logged; add an alias for it if needed.
+
+### Asking about upcoming and live games
+Once `fixtures` has data, the agent has two more tools, `upcoming_fixtures` and `live_matches`, available to both the tool selector and the planner. For example:
+- "When do Arsenal play next?"
+- "Next match between Chelsea and Arsenal"
+- "Upcoming Serie A fixtures"
+- "Is Man City playing live?"
+
+A match only counts as live within 4 hours of kick-off, so a game the pipeline stopped watching doesn't stay "live" forever. Answers are only as fresh as the last producer poll. Without the pipeline, these questions get a "No fixture data yet" message.
 
 ### Adding a source
 Subclass `pipeline.sources.base.Source`: set `name` and `league_ids`, implement `fetch(league, season)` to yield `MatchRecord`s, and register the class in `pipeline/sources/__init__.py`.
@@ -113,7 +124,7 @@ Subclass `pipeline.sources.base.Source`: set `name` and `league_ids`, implement 
 ```
 python -m pytest tests
 ```
-Covers parsing each source (against sample payloads in `tests/fixtures`), team mapping, schema validation and the sink's upsert and merge behavior.
+Covers parsing each source (against sample payloads in `tests/fixtures`), team mapping, schema validation, the sink's upsert and merge rules for both tables, the upcoming and live queries, and how the agent routes fixture questions.
 
 ## Run
 Ensure the database exists (auto-created on first run by ingesting CSVs):

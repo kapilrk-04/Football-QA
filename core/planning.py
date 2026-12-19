@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime, timezone
 import sqlite3
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -6,7 +6,7 @@ import pandas as pd
 
 from .analysis import analyze_h2h, build_league_h2h, build_season_table
 from .config import DEFAULT_LEAGUE
-from .db import head_to_head_scores, season_matches, team_record
+from .db import head_to_head_scores, live_matches, season_matches, team_record, upcoming_fixtures
 from .query_analysis import QueryContext
 
 
@@ -158,6 +158,8 @@ def execute_plan(plan: Dict[str, Any]) -> Dict[str, Any]:
         "season_matches": season_matches,
         "build_season_table": build_season_table,
         "build_league_h2h": build_league_h2h,
+        "upcoming_fixtures": upcoming_fixtures,
+        "live_matches": live_matches,
     }
 
     outputs = []
@@ -195,6 +197,10 @@ def execute_plan(plan: Dict[str, Any]) -> Dict[str, Any]:
             outputs.append(result)
             if call == "head_to_head_scores":
                 analyses.append(analyze_h2h(result))
+            elif call in ("upcoming_fixtures", "live_matches"):
+                # Give the answer writer the current time so "next" is meaningful.
+                now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                analyses.append({call: result, "now_utc": now})
             else:
                 analyses.append(None)
         except Exception as e:

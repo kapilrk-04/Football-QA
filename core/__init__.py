@@ -8,6 +8,8 @@ from .db import (
     team_form,
     team_record,
     season_matches,
+    upcoming_fixtures,
+    live_matches,
 )
 from .analysis import analyze_h2h, build_season_table, build_league_h2h
 from .query_analysis import analyze_query, QueryContext
@@ -27,6 +29,8 @@ __all__ = [
     "team_form",
     "team_record",
     "season_matches",
+    "upcoming_fixtures",
+    "live_matches",
     "analyze_h2h",
     "build_season_table",
     "build_league_h2h",

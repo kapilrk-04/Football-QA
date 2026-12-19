@@ -54,6 +54,20 @@ def utc_now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
+def normalize_utc(value: Optional[str]) -> Optional[str]:
+    """Any ISO-8601 timestamp -> 'YYYY-MM-DDTHH:MM:SSZ' in UTC, so the DB can
+    compare kick-off times as plain strings. Naive times are taken as UTC."""
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise InvalidRecord(f"bad kickoff_utc {value!r}") from exc
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 @dataclass
 class MatchRecord:
     source: str
@@ -87,6 +101,7 @@ class MatchRecord:
             datetime.strptime(self.date, "%Y-%m-%d")
         except ValueError as exc:
             raise InvalidRecord(f"bad date {self.date!r}") from exc
+        self.kickoff_utc = normalize_utc(self.kickoff_utc)
         unknown = set(self.stats) - set(STAT_COLUMNS)
         if unknown:
             raise InvalidRecord(f"unknown stat keys {sorted(unknown)}")

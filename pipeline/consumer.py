@@ -1,4 +1,5 @@
-"""Consume the matches topic and upsert finished matches into SQLite.
+"""Consume the matches topic into SQLite: every match into `fixtures`,
+finished ones also into `matches`.
 
     python -m pipeline.consumer                      # run until stopped
     python -m pipeline.consumer --exit-when-idle 30  # drain the topic, then exit
@@ -52,7 +53,7 @@ def run(
     signal.signal(signal.SIGINT, _stop)
     signal.signal(signal.SIGTERM, _stop)
 
-    totals = {"written": 0, "skipped_unfinished": 0, "dead_lettered": 0}
+    totals = {"fixtures": 0, "written": 0, "skipped_unfinished": 0, "dead_lettered": 0}
     last_message = time.monotonic()
     try:
         while not stop["flag"]:
@@ -96,9 +97,10 @@ def run(
             consumer.commit(asynchronous=False)
             totals["written"] += result.written
             totals["skipped_unfinished"] += result.skipped_unfinished
+            totals["fixtures"] += result.fixtures
             log.info(
-                "batch of %d: wrote %d finished matches, skipped %d not finished",
-                len(msgs), result.written, result.skipped_unfinished,
+                "batch of %d: %d fixture updates, %d finished matches written to matches",
+                len(msgs), result.fixtures, result.written,
             )
     finally:
         consumer.close()

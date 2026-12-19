@@ -75,16 +75,14 @@ class FootballDataCoUkSource(Source):
             stats = {k: v for k, v in stats.items() if v is not None}
             if stats.get("FTHG") is None or stats.get("FTAG") is None:
                 continue  # row for a match not played yet
-            kickoff = None
-            if row.get("Time"):
-                kickoff = f"{match_date}T{row['Time']}:00"  # UK local time, as published
+            # The CSV's Time column is UK local time, so it is left out of
+            # kickoff_utc rather than mislabelled; the date is enough here.
             yield MatchRecord(
                 source=self.name,
                 source_match_id=f"{div}:{match_date}:{home}:{away}",
                 league=league,
                 season=season,
                 date=match_date,
-                kickoff_utc=kickoff,
                 status="FINISHED",
                 home_team=home,
                 away_team=away,

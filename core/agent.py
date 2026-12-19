@@ -1,14 +1,18 @@
 import re
+from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, Optional
 
 from .analysis import analyze_h2h, build_league_h2h, build_season_table
 from .config import DATA_DIR, DB_PATH, DEFAULT_LEAGUE, TABLE_NAME
 from .db import (
     get_unique_teams,
+    has_fixture_data,
     head_to_head_scores,
+    live_matches,
     season_matches,
     team_record,
     table_exists,
+    upcoming_fixtures,
 )
 from .ingest import ingest_league_csvs
 from .llm import llm_plan_query, llm_select_tool
@@ -58,8 +62,23 @@ def tool_league_h2h_all(
     return result
 
 
+_LIVE_PATTERN = re.compile(r"\blive\b|\bin[- ]play\b|\b(playing|happening|going on) (right )?now\b")
+_UPCOMING_PATTERN = re.compile(r"\b(next|upcoming|fixtures?|schedule[ds]?|when (do|does|is|are|will))\b")
+
+NO_FIXTURE_DATA = (
+    "No fixture data yet. Run the ingestion pipeline (python -m pipeline.consumer plus a producer) "
+    "to load scheduled and live matches."
+)
+
+
 def _keyword_select_tool(user_query: str) -> Dict[str, Any]:
     q = user_query.lower()
+    # Checked first: "when do Arsenal play against Chelsea next" is a fixture
+    # question, not a head-to-head one.
+    if _LIVE_PATTERN.search(q):
+        return {"tool": "live_matches", "args": {}}
+    if _UPCOMING_PATTERN.search(q):
+        return {"tool": "upcoming_fixtures", "args": {}}
     wants_h2h = any(k in q for k in ["head-to-head", "head to head", "versus", "against", " vs ", " v "])
     wants_record = any(k in q for k in ["record", "form", "recent"])
     wants_table = any(k in q for k in ["table", "standings", "points", "season"])
@@ -95,8 +114,19 @@ def _keyword_select_tool(user_query: str) -> Dict[str, Any]:
     return {"tool": "team_record", "args": {}}
 
 
-def _enrich_args_with_context(tool: str, args: Dict[str, Any], context: QueryContext) -> Dict[str, Any]:
+def _enrich_args_with_context(
+    tool: str, args: Dict[str, Any], context: QueryContext, user_query: str = ""
+) -> Dict[str, Any]:
     updated = dict(args or {})
+    if tool in ("upcoming_fixtures", "live_matches"):
+        if not updated.get("team") and context.teams:
+            updated["team"] = context.teams[0]
+        if tool == "upcoming_fixtures" and not updated.get("opponent") and len(context.teams) >= 2:
+            updated["opponent"] = context.teams[1]
+        if not updated.get("league_name"):
+            league = infer_league_from_query(user_query)
+            if league:
+                updated["league_name"] = league
     if tool == "head_to_head":
         if not updated.get("team1") and len(context.teams) >= 1:
             updated["team1"] = context.teams[0]
@@ -147,7 +177,28 @@ def run_custom_query(tool: str, **args: Any) -> Dict[str, Any]:
     return _dispatch_tool(tool, args, user_query="<custom>")
 
 
-def _dispatch_tool(tool: str, args: Dict[str, Any], user_query: str) -> Dict[str, Any]:
+def _dispatch_tool(tool: str, args: Dict[str, Any], user_query: str, db_file: str = DB_PATH) -> Dict[str, Any]:
+    if tool in ("upcoming_fixtures", "live_matches"):
+        now = datetime.now(timezone.utc)
+        if not has_fixture_data(db_file):
+            return {"tool": tool, "error": NO_FIXTURE_DATA, "args": args}
+        if tool == "upcoming_fixtures":
+            rows = upcoming_fixtures(
+                team=args.get("team"),
+                opponent=args.get("opponent") or args.get("team2"),
+                league_name=args.get("league_name"),
+                limit=int(args.get("limit") or 5),
+                db_file=db_file,
+                now=now,
+            )
+        else:
+            rows = live_matches(team=args.get("team"), league_name=args.get("league_name"), db_file=db_file, now=now)
+        return {
+            "tool": tool,
+            "result": rows,
+            "args": args,
+            "now_utc": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
     if tool == "head_to_head":
         t1 = args.get("team1") or args.get("home")
         t2 = args.get("team2") or args.get("away")
@@ -226,8 +277,8 @@ def run_agent_query(
 
     tool = selector.get("tool")
     args = selector.get("args", {}) or {}
-    args = _enrich_args_with_context(tool, args, context)
-    result = _dispatch_tool(tool, args, user_query=user_query)
+    args = _enrich_args_with_context(tool, args, context, user_query)
+    result = _dispatch_tool(tool, args, user_query=user_query, db_file=db_file)
     result["query_context"] = {
         "teams": context.teams,
         "years": context.years,

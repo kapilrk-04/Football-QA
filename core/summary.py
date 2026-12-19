@@ -19,6 +19,14 @@ def build_llm_analysis_payload(query_result: Dict[str, Any]) -> Dict[str, Any]:
         result = query_result.get("result", {})
         table = result.get("table", [])
         return {"teams": result.get("teams"), "matches": result.get("matches"), "table": table[:50]}
+    if tool in ("upcoming_fixtures", "live_matches"):
+        if query_result.get("error"):
+            return {"error": query_result["error"]}
+        return {
+            "now_utc": query_result.get("now_utc"),
+            "filters": query_result.get("args"),
+            tool: query_result.get("result", []),
+        }
     if tool == "team_record":
         return query_result.get("result") or {}
     if "analysis" in query_result:

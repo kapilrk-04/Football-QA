@@ -1,16 +1,23 @@
-"""Write match records into the SQLite `matches` table the agent already reads.
+"""Write match records into SQLite.
 
-Only finished matches are written, since the agent's analysis assumes every
-row has a score. Writes are upserts keyed on (league, date, home, away), so
-replaying the topic, or two sources reporting the same match, never creates
-duplicates. A NULL from one source never wipes a value another source wrote.
+- `matches` (the table the agent's history queries read): finished matches
+  only, since the analysis assumes every row has a score. Upserts are keyed
+  on (league, date, home, away), and a NULL from one source never wipes a
+  value another source wrote.
+- `fixtures`: the latest known state of every match, whatever its status
+  (scheduled, live, finished, postponed, cancelled). Keyed on (league,
+  season, home, away): in a league season each pairing happens once, so a
+  rescheduled match moves instead of leaving a stale row behind, and two
+  sources reporting the same match share one row.
+
+Replaying the topic never creates duplicates in either table.
 """
 import logging
 import sqlite3
 from dataclasses import dataclass
 from typing import Iterable
 
-from core.config import TABLE_NAME
+from core.config import FIXTURES_TABLE, TABLE_NAME
 
 from .schema import STAT_COLUMNS, MatchRecord, utc_now_iso
 from .teams import TeamResolver
@@ -27,11 +34,17 @@ LINEAGE_COLUMNS = {
 }
 KEY_COLUMNS = ("league_name", "Date", "HomeTeam", "AwayTeam")
 
+FIXTURE_KEY = ("league_name", "season", "HomeTeam", "AwayTeam")
+FIXTURE_COLUMNS = FIXTURE_KEY + (
+    "Date", "kickoff_utc", "status", "FTHG", "FTAG", "source", "source_match_id", "fetched_at", "updated_at",
+)
+
 
 @dataclass
 class WriteResult:
     written: int = 0
     skipped_unfinished: int = 0
+    fixtures: int = 0
 
 
 class SqliteSink:
@@ -41,6 +54,7 @@ class SqliteSink:
         self.migrate()
         self.teams = TeamResolver.from_db(self.conn, table)
         self._upsert_sql = self._build_upsert()
+        self._fixture_sql = self._build_fixture_upsert()
 
     def migrate(self) -> None:
         t = self.table
@@ -55,6 +69,18 @@ class SqliteSink:
                 self.conn.execute(f'ALTER TABLE "{t}" ADD COLUMN "{col}" {typ}')
         cols = ", ".join(f'"{c}"' for c in KEY_COLUMNS)
         self.conn.execute(f'CREATE UNIQUE INDEX IF NOT EXISTS "ux_{t}_fixture" ON "{t}" ({cols})')
+        self.conn.execute(
+            f'CREATE TABLE IF NOT EXISTS {FIXTURES_TABLE} ('
+            "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "league_name TEXT NOT NULL, season TEXT NOT NULL, HomeTeam TEXT NOT NULL, AwayTeam TEXT NOT NULL, "
+            "Date TEXT NOT NULL, kickoff_utc TEXT, status TEXT NOT NULL, FTHG INTEGER, FTAG INTEGER, "
+            "source TEXT, source_match_id TEXT, fetched_at TEXT, updated_at TEXT, "
+            f"UNIQUE ({', '.join(FIXTURE_KEY)}))"
+        )
+        self.conn.execute(
+            f"CREATE INDEX IF NOT EXISTS ix_{FIXTURES_TABLE}_status_kickoff ON {FIXTURES_TABLE} (status, kickoff_utc)"
+        )
+        self.conn.execute(f"CREATE INDEX IF NOT EXISTS ix_{FIXTURES_TABLE}_date ON {FIXTURES_TABLE} (Date)")
         self.conn.commit()
 
     def _build_upsert(self) -> str:
@@ -68,6 +94,43 @@ class SqliteSink:
             f'INSERT INTO "{self.table}" ({col_sql}) VALUES ({placeholders}) '
             f'ON CONFLICT({", ".join(KEY_COLUMNS)}) DO UPDATE SET {", ".join(updates)}'
         )
+
+    def _build_fixture_upsert(self) -> str:
+        f = FIXTURES_TABLE
+        cols = ", ".join(FIXTURE_COLUMNS)
+        placeholders = ", ".join(f":{c}" for c in FIXTURE_COLUMNS)
+        return (
+            f"INSERT INTO {f} ({cols}) VALUES ({placeholders}) "
+            f"ON CONFLICT({', '.join(FIXTURE_KEY)}) DO UPDATE SET "
+            "Date = excluded.Date, "
+            f"kickoff_utc = COALESCE(excluded.kickoff_utc, {f}.kickoff_utc), "
+            "status = excluded.status, FTHG = excluded.FTHG, FTAG = excluded.FTAG, "
+            "source = excluded.source, source_match_id = excluded.source_match_id, "
+            "fetched_at = excluded.fetched_at, updated_at = excluded.updated_at "
+            # Newest fetch wins, so a replayed old message cannot roll a match
+            # back; and a finished match never goes back to scheduled or live
+            # because one source lags another.
+            f"WHERE excluded.fetched_at >= {f}.fetched_at "
+            f"AND NOT ({f}.status = 'FINISHED' AND excluded.status IN ('SCHEDULED', 'LIVE'))"
+        )
+
+    def _fixture_row(self, rec: MatchRecord, home: str, away: str) -> dict:
+        scored = rec.status in ("LIVE", "FINISHED")
+        return {
+            "league_name": rec.league,
+            "season": rec.season,
+            "HomeTeam": home,
+            "AwayTeam": away,
+            "Date": rec.date,
+            "kickoff_utc": rec.kickoff_utc,
+            "status": rec.status,
+            "FTHG": rec.stats.get("FTHG") if scored else None,
+            "FTAG": rec.stats.get("FTAG") if scored else None,
+            "source": rec.source,
+            "source_match_id": rec.source_match_id,
+            "fetched_at": rec.fetched_at,
+            "updated_at": utc_now_iso(),
+        }
 
     def _row(self, rec: MatchRecord) -> dict:
         row = {c: rec.stats.get(c) for c in STAT_COLUMNS}
@@ -87,15 +150,19 @@ class SqliteSink:
     def write(self, records: Iterable[MatchRecord]) -> WriteResult:
         """Upsert a batch in one transaction; raises (and rolls back) on DB errors."""
         result = WriteResult()
-        rows = []
+        rows, fixture_rows = [], []
         for rec in records:
-            if rec.status != "FINISHED":
+            row = self._row(rec)
+            fixture_rows.append(self._fixture_row(rec, row["HomeTeam"], row["AwayTeam"]))
+            if rec.status == "FINISHED":
+                rows.append(row)
+            else:
                 result.skipped_unfinished += 1
-                continue
-            rows.append(self._row(rec))
         with self.conn:
             self.conn.executemany(self._upsert_sql, rows)
+            self.conn.executemany(self._fixture_sql, fixture_rows)
         result.written = len(rows)
+        result.fixtures = len(fixture_rows)
         return result
 
     def close(self) -> None:
