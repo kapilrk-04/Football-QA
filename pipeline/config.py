@@ -9,6 +9,7 @@ from datetime import date
 from typing import Dict, Optional
 
 from core.config import DB_PATH as CORE_DB_PATH
+from core.seasons import season_of
 
 KAFKA_BOOTSTRAP_SERVERS = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
 MATCHES_TOPIC = os.getenv("FOOTBALL_MATCHES_TOPIC", "football.matches")
@@ -27,9 +28,7 @@ LEAGUES = ("premier-league", "la-liga", "serie-a", "bundesliga", "ligue-1")
 
 def current_season(today: Optional[date] = None) -> str:
     """European season label, e.g. '2026-2027'. Seasons roll over in July."""
-    today = today or date.today()
-    start = today.year if today.month >= 7 else today.year - 1
-    return f"{start}-{start + 1}"
+    return season_of(today or date.today())
 
 
 def parse_season(season: str) -> int:

@@ -55,6 +55,8 @@ class AgentResult:
     answer: str
     tool_calls: List[ToolCall] = field(default_factory=list)
     mode: str = "llm"  # "llm" or "keyword"
+    # Token counts summed over every model call for this question.
+    usage: Dict[str, int] = field(default_factory=lambda: {"prompt_tokens": 0, "completion_tokens": 0, "model_calls": 0})
 
     def trace(self) -> List[Dict[str, Any]]:
         return [asdict(c) for c in self.tool_calls]
@@ -105,6 +107,7 @@ class FootballAgent:
         tools = self.registry.tool_schemas()
         calls: List[ToolCall] = []
         guided = set()
+        usage = {"prompt_tokens": 0, "completion_tokens": 0, "model_calls": 0}
 
         for step in range(self.max_steps + 1):
             final_step = step == self.max_steps
@@ -115,10 +118,15 @@ class FootballAgent:
                 # On the last step, force a written answer from what we have.
                 tool_choice="none" if final_step else "auto",
             )
+            usage["model_calls"] += 1
+            if getattr(resp, "usage", None) is not None:
+                usage["prompt_tokens"] += getattr(resp.usage, "prompt_tokens", 0) or 0
+                usage["completion_tokens"] += getattr(resp.usage, "completion_tokens", 0) or 0
             msg = resp.choices[0].message
             tool_calls = getattr(msg, "tool_calls", None) or []
             if not tool_calls or final_step:
-                return AgentResult(answer=(msg.content or "").strip() or "I couldn't produce an answer.", tool_calls=calls)
+                answer = (msg.content or "").strip() or "I couldn't produce an answer."
+                return AgentResult(answer=answer, tool_calls=calls, usage=usage)
 
             messages.append(
                 {

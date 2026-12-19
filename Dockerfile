@@ -13,6 +13,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY core core
 COPY pipeline pipeline
 COPY skills skills
+COPY scripts scripts
 COPY app.py .
 COPY match_db.sqlite3 /app/seed/match_db.sqlite3
 COPY docker/seed-db.sh /usr/local/bin/seed-db

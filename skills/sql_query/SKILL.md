@@ -20,7 +20,8 @@ SQLite. Tables:
   (empty) for older matches: wrap them in NULLIF(col, '').
   `AS` is an SQL keyword: write it as "AS" (double quotes).
 - `season` ('2025-2026') is only set on rows added by the ingestion pipeline;
-  derive seasons from `Date` instead (a season runs July to June).
+  derive seasons from `Date` instead. A season runs July to June, except
+  that 2019-20 ran until 9 August 2020 and 2020-21 started on 10 August 2020.
 
 `fixtures`: latest state of each match from the pipeline (current seasons
 only): `league_name`, `season`, `HomeTeam`, `AwayTeam`, `Date`, `kickoff_utc`,

@@ -98,7 +98,8 @@ Shared parameter definitions live in `core/skills.py`: `team_param`,
 
 1. `cp -r skills/_template skills/<name>` and set `name:` in SKILL.md to `<name>`.
 2. Write the description, `PARAMETERS` and `run`.
-3. Add a test in `tests/test_skills.py` that checks a known historical result.
+3. Add a test in `tests/test_skills.py` that checks a known historical result,
+   and a question for it in `scripts/smoke_cases.yaml`.
 4. Restart the app. The skill shows up in the tool list and in keyword mode's
    trace. Keyword mode (no API key) only routes to the skills listed in
    `ROUTES` in `core/agent.py`.

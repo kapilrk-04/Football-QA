@@ -26,6 +26,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import yaml
 
 from .config import DB_PATH, FIXTURES_TABLE, TABLE_NAME
+from .seasons import season_bounds as _season_bounds
+from .seasons import season_of
 from .teams import TeamResolver
 
 log = logging.getLogger(__name__)
@@ -33,7 +35,6 @@ log = logging.getLogger(__name__)
 SKILLS_DIR = Path(__file__).resolve().parent.parent / "skills"
 
 LEAGUES = ["premier-league", "la-liga", "serie-a", "bundesliga", "ligue-1"]
-SEASON_PATTERN = re.compile(r"^(\d{4})\s*[-/]\s*(\d{2}|\d{4})$")
 # Results larger than this are truncated before they go back to the model.
 MAX_RESULT_CHARS = 16000
 
@@ -110,22 +111,16 @@ class SkillContext:
         last = rows[0]["d"] if rows else None
         if not last:
             return None
-        d = date.fromisoformat(last)
-        start = d.year if d.month >= 7 else d.year - 1
-        return f"{start}-{start + 1}"
+        return season_of(last)
 
 
 def season_bounds(season: str) -> Tuple[str, str]:
-    """'2023-2024' / '2023/24' / '2023' -> ('2023-07-01', '2024-06-30')."""
-    s = season.strip()
-    m = SEASON_PATTERN.match(s)
-    if m:
-        start = int(m.group(1))
-    elif re.fullmatch(r"\d{4}", s):
-        start = int(s)
-    else:
-        raise SkillError(f"bad season {season!r}; use the form 2023-2024")
-    return f"{start}-07-01", f"{start + 1}-06-30"
+    """'2023-2024' / '2023/24' / '2023' -> ('2023-07-01', '2024-06-30').
+    See core/seasons.py for the 2019-20 exception."""
+    try:
+        return _season_bounds(season)
+    except ValueError:
+        raise SkillError(f"bad season {season!r}; use the form 2023-2024") from None
 
 
 def season_label(season: str) -> str:
@@ -153,7 +148,7 @@ def team_param(description: str = "Team name, any common spelling (e.g. 'Man Uni
 LEAGUE_PARAM = {"type": "string", "enum": LEAGUES, "description": "League. Omit for all leagues."}
 SEASON_PARAM = {
     "type": "string",
-    "description": "Season as 'YYYY-YYYY', e.g. '2023-2024' (July to June). Takes priority over dates.",
+    "description": "Season as 'YYYY-YYYY', e.g. '2023-2024' (usually July to June). Takes priority over dates.",
 }
 START_DATE_PARAM = {"type": "string", "format": "date", "description": "First date to include, YYYY-MM-DD."}
 END_DATE_PARAM = {"type": "string", "format": "date", "description": "Last date to include, YYYY-MM-DD."}

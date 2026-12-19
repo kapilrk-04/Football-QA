@@ -37,6 +37,27 @@ Configuration:
 - `OPENAI_API_KEY`: set it in the environment, or in `config.json` under `OPENAI_API_KEY` (the older `openai_key` also works). Without a key the app runs in keyword mode.
 - `FOOTQA_MODEL`: the model to use. Default `gpt-5-mini`; any OpenAI chat model with tool calling works.
 
+## Smoke test with the real model
+The unit tests use a scripted stand-in for OpenAI. To check the real agent end to end (does the model pick sensible skills, recover from errors, and answer from the data rather than from memory?), run:
+```
+python scripts/smoke_test.py                         # locally, with OPENAI_API_KEY set
+docker compose exec app python scripts/smoke_test.py # on the server
+```
+It sends the questions in `scripts/smoke_cases.yaml` through the agent, then checks for each one:
+- which skills were called;
+- facts that must appear in the answer, all settled historical results;
+- things that must not appear, to catch answers given from memory.
+
+Each case prints PASS, FAIL (with the reason and the answer) or SKIP, along with its time and token count. The script exits with 1 if any case fails.
+
+Useful options:
+- `--only <ids>`: run only some cases.
+- `--repeat 3`: run each case several times to spot flaky answers.
+- `--model <name>`: compare models.
+- `--json report.json`: write a JSON report.
+
+A full run makes about 25 model calls. Add a case to the YAML file whenever you add a skill.
+
 ## Run locally
 ```
 pip install -r requirements.txt
@@ -176,4 +197,5 @@ Covers:
 - the sink's upsert and merge rules;
 - every skill, checked against settled historical results;
 - the agent's tool-calling loop, using a scripted stand-in for the OpenAI client;
-- keyword routing and the scheduler.
+- keyword routing and the scheduler;
+- the smoke-test runner, including a check that every fact its cases expect is in the data.

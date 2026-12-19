@@ -1,4 +1,5 @@
 from core.analysis import from_team_view, summarize_results
+from core.seasons import season_of
 from core.skills import END_DATE_PARAM, LEAGUES, PERIOD_PARAMS, SkillError, date_clause
 
 PARAMETERS = {
@@ -18,9 +19,7 @@ def run(ctx, league, season=None, start_date=None, end_date=None, as_of_date=Non
     if not season and not start_date and not end_date:
         season = ctx.latest_season(league)
         if as_of_date:
-            y, m = int(as_of_date[:4]), int(as_of_date[5:7])
-            start_year = y if m >= 7 else y - 1
-            season = f"{start_year}-{start_year + 1}"
+            season = season_of(as_of_date)
     start, end, period = ctx.date_range(season, start_date, end_date)
     if as_of_date:
         end = min(end, as_of_date) if end else as_of_date

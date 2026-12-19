@@ -192,3 +192,17 @@ def test_sql_query_is_read_only_and_capped(registry, ctx):
 
 def test_upcoming_fixtures_without_pipeline(registry, ctx):
     assert "no fixture data" in call(registry, ctx, "upcoming_fixtures", team="Arsenal")["error"]
+
+
+def test_covid_season_boundaries(registry, ctx):
+    """2019-20 finished in July/August 2020; those games belong to 2019-20, not 2020-21."""
+    from core.seasons import season_bounds as bounds, season_of
+
+    assert season_of("2020-07-26") == "2019-2020" and season_of("2020-08-21") == "2020-2021"
+    assert bounds("2019-2020") == ("2019-07-01", "2020-08-09")
+    assert bounds("2020-2021") == ("2020-08-10", "2021-06-30")
+    out = call(registry, ctx, "league_table", league="la-liga", season="2019-2020")
+    top = out["table"][0]
+    assert (top["team"], top["played"], top["points"]) == ("Real Madrid", 38, 87)
+    pl = call(registry, ctx, "league_table", league="premier-league", season="2020-2021")
+    assert all(row["played"] == 38 for row in pl["table"])
