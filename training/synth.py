@@ -17,6 +17,8 @@ to "train", so the eval measures phrasings the fine-tuned model never saw.
 
 Gold call format:
     {"name": "league_table", "args": {"league": "premier-league", "season": "2003-2004"}}
+An item may also have "alt_gold": other call lists that answer it equally
+well (e.g. one league_stats call per league instead of one for all).
 An argument value may be {"any_of": [...]} (None in the list means the
 argument may be left out) or {"year": 2010} (any date in that year).
 See training/grading.py for how predictions are compared.
@@ -123,6 +125,14 @@ class Sampler:
         forms = [f"{y}-{str(y + 1)[2:]}", f"{y}/{str(y + 1)[2:]}", f"{y}-{y + 1}", f"{y}/{y + 1}"]
         text = self.rng.choice(forms)
         return f"the {text} season" if self.rng.random() < 0.1 else text
+
+
+class Alternatives(list):
+    """Several equally good ways to answer: a list of gold call lists. The
+    first is stored as "gold", the rest as "alt_gold"."""
+
+    def __init__(self, *options: List[Dict[str, Any]]):
+        super().__init__(options)
 
 
 @dataclass
@@ -298,7 +308,9 @@ def _goals_per_game(s: Sampler):
 def _goals_all_leagues(s: Sampler):
     lg = s.league()
     season, said = _season_slots(s, lg, from_year=2000)
-    return {"season": said}, [call("league_stats", season=season, league={"any_of": [None]})]
+    one_call = [call("league_stats", season=season, league={"any_of": [None]})]
+    per_league = [call("league_stats", season=season, league=league) for league in LEAGUES]
+    return {"season": said}, Alternatives(one_call, per_league)
 
 
 def _next_game(s: Sampler):
@@ -480,7 +492,7 @@ TEMPLATES: List[Template] = [
     Template("compare_two", [
         "Compare {a} and {b} in {season}",
         "Who did better in {season}, {a} or {b}?",
-        "{a} vs {b} season records {season}",
+        "how did {a} and {b} each do in {season}?",
     ], _compare_two),
 ]
 NO_TOOL = Template("no_tool", OUT_OF_SCOPE, _no_tool)
@@ -504,7 +516,12 @@ def generate(ctx: SkillContext, per_template: int = 20, seed: int = 0, no_tool: 
             return
         seen.add(question)
         split = "test" if phrasing_idx == len(t.phrasings) - 1 else "train"
-        items.append({"id": _item_id(t.name, question), "template": t.name, "split": split, "question": question, "gold": gold})
+        item = {"id": _item_id(t.name, question), "template": t.name, "split": split, "question": question}
+        if isinstance(gold, Alternatives):
+            item["gold"], item["alt_gold"] = gold[0], list(gold[1:])
+        else:
+            item["gold"] = gold
+        items.append(item)
 
     for t in TEMPLATES:
         for i in range(per_template):

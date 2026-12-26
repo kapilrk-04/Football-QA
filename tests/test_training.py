@@ -229,3 +229,36 @@ def test_build_records_filters_and_dedupes():
     }
     liked_only = build_records(traces, ratings, tools, require_like=True)
     assert sorted(r["id"] for r in liked_only["records"]) == ["distilled-good", "liked"]
+
+
+def test_alternative_gold_calls(db, grader):
+    items = [i for i in generate(SkillContext(db_file=db), per_template=3, seed=2) if i["template"] == "goals_all_leagues"]
+    item = items[0]
+    season = item["gold"][0]["args"]["season"]
+    per_league = [("league_stats", {"league": lg, "season": season}) for lg in ["premier-league", "la-liga", "serie-a", "bundesliga", "ligue-1"]]
+    assert grader.grade_item([("league_stats", {"season": season})], item)["args_ok"]
+    assert grader.grade_item(per_league, item)["args_ok"]
+    assert not grader.grade_item(per_league[:2], item)["args_ok"]
+
+
+# --- fine-tuning loss mask (needs transformers and a local tokenizer) ---------
+
+def test_loss_mask_covers_only_the_models_turns(monkeypatch):
+    import os
+
+    pytest.importorskip("transformers")
+    path = os.getenv("FOOTQA_TEST_TOKENIZER")  # e.g. a local Qwen3 checkout
+    if not path:
+        pytest.skip("set FOOTQA_TEST_TOKENIZER to a local model directory")
+    from transformers import AutoTokenizer
+
+    from training.finetune_lora import IGNORE, encode
+
+    tok = AutoTokenizer.from_pretrained(path)
+    trace = _trace("t", "Arsenal form?", answer="Arsenal are in good form.")
+    trace["messages"][1:1] = [{"role": "user", "content": "earlier"}, {"role": "assistant", "content": "HISTORY"}]
+    record = {"messages": to_chat_messages(trace["messages"]), "tools": SkillRegistry.load().tool_schemas()}
+    ex = encode(tok, record, 50000)
+    trained = tok.decode([i for i, lab in zip(ex["input_ids"], ex["labels"]) if lab != IGNORE])
+    assert '"team_form"' in trained and "Arsenal are in good form." in trained
+    assert "HISTORY" not in trained and "Arsenal form?" not in trained and '{"result"' not in trained

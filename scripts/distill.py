@@ -82,7 +82,7 @@ def main(argv=None) -> int:
     def run(item):
         t0 = time.monotonic()
         result = agent.ask(item["question"])
-        grade = grader.grade(first_calls(result.messages), item["gold"]) if result.mode == "llm" else {"args_ok": False}
+        grade = grader.grade_item(first_calls(result.messages), item) if result.mode == "llm" else {"args_ok": False}
         tracer.log(
             item["question"], result, latency_s=time.monotonic() - t0, source="distill", backend=backend,
             extra={"synth_id": item["id"], "template": item["template"], "gold": item["gold"], "verified": grade["args_ok"]},

@@ -115,6 +115,34 @@ class Collator:
         return {"input_ids": ids, "labels": labels, "attention_mask": mask}
 
 
+def make_trainer_class():
+    import torch.nn.functional as F
+    from transformers import Trainer
+
+    class AssistantOnlyTrainer(Trainer):
+        """Applies the LM head only where there is a label. A conversation is
+        ~5k tokens but only a few hundred are the model's own; computing
+        logits over a 150k vocabulary for every position would cost gigabytes
+        for nothing."""
+
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            # The loss below is a per-batch mean, so let Trainer divide it by
+            # the gradient accumulation steps.
+            self.model_accepts_loss_kwargs = False
+
+        def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):
+            labels = inputs["labels"][:, 1:]
+            base = model.get_base_model() if hasattr(model, "get_base_model") else model
+            hidden = base.model(input_ids=inputs["input_ids"], attention_mask=inputs["attention_mask"]).last_hidden_state
+            keep = labels != IGNORE
+            logits = base.lm_head(hidden[:, :-1][keep]).float()
+            loss = F.cross_entropy(logits, labels[keep])
+            return (loss, {"loss": loss}) if return_outputs else loss
+
+    return AssistantOnlyTrainer
+
+
 def encode_all(tokenizer, records, max_len: int, label: str):
     out, skipped = [], 0
     for rec in records:
@@ -130,7 +158,7 @@ def encode_all(tokenizer, records, max_len: int, label: str):
 def train(args) -> None:
     import torch
     from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
-    from transformers import AutoModelForCausalLM, AutoTokenizer, Trainer, TrainingArguments
+    from transformers import AutoModelForCausalLM, AutoTokenizer, TrainingArguments
 
     tokenizer = AutoTokenizer.from_pretrained(args.base)
     if tokenizer.pad_token_id is None:
@@ -142,7 +170,7 @@ def train(args) -> None:
 
     use_cuda = torch.cuda.is_available()
     bf16 = use_cuda and torch.cuda.is_bf16_supported()
-    kwargs: Dict[str, Any] = {"torch_dtype": torch.bfloat16 if bf16 else (torch.float16 if use_cuda else torch.float32)}
+    kwargs: Dict[str, Any] = {"dtype": torch.bfloat16 if bf16 else (torch.float16 if use_cuda else torch.float32)}
     if args.qlora:
         from transformers import BitsAndBytesConfig
 
@@ -182,9 +210,10 @@ def train(args) -> None:
         fp16=use_cuda and not bf16,
         report_to="none",
         remove_unused_columns=False,
+        prediction_loss_only=True,
         seed=args.seed,
     )
-    trainer = Trainer(model=model, args=targs, train_dataset=train_ds, eval_dataset=val_ds, data_collator=Collator(tokenizer.pad_token_id))
+    trainer = make_trainer_class()(model=model, args=targs, train_dataset=train_ds, eval_dataset=val_ds, data_collator=Collator(tokenizer.pad_token_id))
     trainer.train()
     model.save_pretrained(args.out)
     tokenizer.save_pretrained(args.out)
@@ -196,7 +225,7 @@ def merge(args) -> None:
     from peft import PeftModel
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
-    base = AutoModelForCausalLM.from_pretrained(args.base, torch_dtype=torch.bfloat16)
+    base = AutoModelForCausalLM.from_pretrained(args.base, dtype=torch.bfloat16)
     model = PeftModel.from_pretrained(base, args.merge).merge_and_unload()
     model.save_pretrained(args.out, safe_serialization=True)
     AutoTokenizer.from_pretrained(args.merge).save_pretrained(args.out)

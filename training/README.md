@@ -35,7 +35,32 @@ calls are known; see `synth.py` and `grading.py`.
 Measured on CPU (4 vCPU, no GPU) with Qwen3-4B-Instruct-2507 Q4_K_M under
 llama.cpp, on the test split of `eval_routing.py`:
 
-RESULTS_PLACEHOLDER
+| | Result |
+|---|---|
+| Right skills | 85% (69/81) |
+| Right skills and arguments | 63% (51/81) |
+| Reading the fixed 4.7k-token prompt (first question after a restart) | ~85 s (~50 tokens/s) |
+| Writing | ~4 tokens/s: 10–30 s per tool call, 1–2 min per full answer |
+
+The questions were the 81 test-split questions (phrasings not used for
+training), at temperature 0. Three of the misses came from a phrasing that has
+since been replaced as ambiguous ("X vs Y season records" reads like a
+head-to-head). Two full questions run through the agent were both answered
+correctly (Arsenal's 90 points in 2003-04; Liverpool v Everton since 2015).
+
+The misses are the kind fine-tuning fixes:
+- **unrequested filters:** the latest season added to all-time questions,
+  `min_margin=5` on "biggest win", explicit date ranges;
+- **the wrong skill:** `record_vs_opponents` for "how have X fared against Y",
+  `league_table` or `match_search` for one team's home/away record;
+- **a missing `sort_by`** on "who has the best record against X".
+
+The same eval has not yet been run on the current GPT model. Run
+`python scripts/eval_routing.py --json eval-gpt.json` for the baseline.
+
+So an off-the-shelf 4B model is usable but makes mistakes, and on a small CPU
+server it is too slow for interactive use. Plan for a GPU, or many more CPU
+cores, before switching.
 
 ## 1. Measure
 

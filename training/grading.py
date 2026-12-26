@@ -161,3 +161,8 @@ class Grader:
                 break
             unmatched.remove(hit)
         return {"tool_ok": tool_ok, "args_ok": tool_ok and matched_all}
+
+    def grade_item(self, predicted: Sequence[Call], item: Dict[str, Any]) -> Dict[str, Any]:
+        """Best grade over the item's gold calls and its alternatives."""
+        grades = [self.grade(predicted, gold) for gold in [item["gold"], *item.get("alt_gold", [])]]
+        return max(grades, key=lambda g: (g["args_ok"], g["tool_ok"]))

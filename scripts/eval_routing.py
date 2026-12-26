@@ -98,7 +98,7 @@ def regrade(path: str, db: str, verbose: bool) -> int:
     data = json.loads(Path(path).read_text())
     grader = Grader(SkillContext(db_file=db))
     for r in data["results"]:
-        r.update(grader.grade([(p["name"], p["args"]) for p in r["predicted"]], r["gold"]))
+        r.update(grader.grade_item([(p["name"], p["args"]) for p in r["predicted"]], r))
         if verbose and not r["args_ok"]:
             print(f"miss: {r['question']}\n  gold: {json.dumps(r['gold'])}\n  got:  {json.dumps(r['predicted'])}")
     total = report(data["results"])
@@ -144,7 +144,7 @@ def main(argv=None) -> int:
             error = None
         except Exception as exc:  # keep going; count it as a miss
             calls, text, usage, error = [], "", (0, 0), f"{type(exc).__name__}: {exc}"
-        grade = grader.grade(calls, item["gold"])
+        grade = grader.grade_item(calls, item)
         tokens[0] += usage[0]
         tokens[1] += usage[1]
         rec = {**item, "predicted": [{"name": a, "args": b} for a, b in calls], "text": text[:500], "error": error,
