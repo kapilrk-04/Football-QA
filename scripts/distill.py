@@ -75,7 +75,7 @@ def main(argv=None) -> int:
     print(f"{len(items)} questions to distill with {describe_backend(args.model, args.base_url)} ({len(done)} already done)")
 
     tracer = TraceLogger(args.out)
-    agent = FootballAgent(db_file=args.db, client=client, model=args.model)
+    agent = FootballAgent(db_file=args.db, client=client, model=args.model, fallbacks=False)
     grader = Grader(SkillContext(db_file=args.db))
     backend = describe_backend(args.model, args.base_url)
 

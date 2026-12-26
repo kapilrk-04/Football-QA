@@ -1,6 +1,6 @@
 """The question-answering agent.
 
-With an OpenAI key, the model gets every skill in skills/ as a tool and runs a
+With a model configured (core/llm.py), the model gets every skill in skills/ as a tool and runs a
 tool-calling loop: it may call several skills (in parallel or one after
 another), see errors and retry, then write the answer from the results.
 Without a key, a keyword router picks one skill and the result is rendered as
@@ -75,12 +75,17 @@ class FootballAgent:
         client: Any = "auto",
         model: str = DEFAULT_MODEL,
         max_steps: int = MAX_STEPS,
+        fallbacks: bool = True,
     ) -> None:
         self.registry = registry or SkillRegistry.load()
         self.db_file = db_file
         self.client = make_client() if client == "auto" else client
         self.model = model
         self.max_steps = max_steps
+        # OpenRouter's fallback models (core/llm.py); off when comparing
+        # models, so a failing model isn't silently replaced.
+        self.fallbacks = fallbacks
+        self.base_url = str(getattr(self.client, "base_url", "") or "") or None
 
     # -- public --------------------------------------------------------------
 
@@ -126,7 +131,7 @@ class FootballAgent:
                 tools=tools,
                 # On the last step, force a written answer from what we have.
                 tool_choice="none" if final_step else "auto",
-                **request_options(),
+                **request_options(self.base_url, self.fallbacks),
             )
             add_usage(usage, resp)
             msg = resp.choices[0].message

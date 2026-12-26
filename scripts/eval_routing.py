@@ -7,7 +7,7 @@ model most often gets wrong, and it is cheap: one model call per question,
 no tool execution. Use it to compare models before switching the app, and to
 check a fine-tuned model against its base.
 
-    # current model (OpenAI)
+    # the configured model (default: mistral-5-nano on OpenRouter)
     python scripts/eval_routing.py
 
     # any OpenAI-compatible server: vLLM, Ollama, llama.cpp...
@@ -66,7 +66,7 @@ def first_step(agent: FootballAgent, question: str, ctx: SkillContext, max_token
         tool_choice="auto",
         max_tokens=max_tokens,
         **extra,
-        **request_options(),
+        **request_options(str(agent.client.base_url), fallbacks=False),
     )
     msg = resp.choices[0].message
     raw = structured_tool_calls(msg)
@@ -170,7 +170,7 @@ def main(argv=None) -> int:
     parser.add_argument("--per-template", type=int, default=9, help="when generating (default %(default)s)")
     parser.add_argument("--limit", type=int, help="stop after this many questions")
     parser.add_argument("--model", nargs="+", default=[DEFAULT_MODEL], help="one or more models to compare")
-    parser.add_argument("--base-url", help="OpenAI-compatible server (default: FOOTQA_LLM_BASE_URL or OpenAI)")
+    parser.add_argument("--base-url", help="OpenAI-compatible server (default: as configured, normally OpenRouter)")
     parser.add_argument("--max-tokens", type=int, default=2000, help="room for reasoning models to think (default %(default)s)")
     parser.add_argument("--temperature", type=lambda v: None if v == "none" else float(v), default=0.0,
                         help="default 0; 'none' to not send it (some reasoning models refuse it)")
@@ -186,7 +186,7 @@ def main(argv=None) -> int:
 
     client = make_client(base_url=args.base_url)
     if client is None:
-        print("No model configured: set OPENAI_API_KEY, or pass --base-url (and its key).", file=sys.stderr)
+        print("No model configured: set OPENROUTER_API_KEY (or another server's key, see core/llm.py).", file=sys.stderr)
         return 2
     items = load_questions(args.questions, args.split, args.db, args.per_template)[: args.limit]
 

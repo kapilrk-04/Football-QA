@@ -71,11 +71,20 @@ def test_agent_runs_tool_call_written_as_text(db):
 
 # --- client configuration ----------------------------------------------------
 
-def test_client_for_self_hosted_server_needs_no_key(monkeypatch):
-    for var in ("OPENAI_API_KEY", "FOOTQA_LLM_API_KEY"):
+def _no_keys(monkeypatch):
+    for var in ("OPENAI_API_KEY", "FOOTQA_LLM_API_KEY", "OPENROUTER_API_KEY", "FOOTQA_LLM_BASE_URL", "FOOTQA_MODEL", "FOOTQA_LLM_EXTRA_BODY"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.chdir(REPO / "tests")  # no config.json here
-    assert make_client() is None
+
+
+def test_client_for_self_hosted_server_needs_no_key(monkeypatch):
+    import core.llm
+
+    _no_keys(monkeypatch)
+    monkeypatch.setattr(core.llm, "BASE_URL", core.llm.OPENROUTER_URL)
+    assert make_client() is None  # OpenRouter without a key: keyword mode
+    monkeypatch.setattr(core.llm, "BASE_URL", None)
+    assert make_client() is None  # OpenAI without a key
     client = make_client(base_url="http://localhost:11434/v1")
     assert str(client.base_url).startswith("http://localhost:11434/v1")
     assert describe_backend("qwen3", "http://localhost:11434/v1") == "qwen3 via http://localhost:11434/v1"
@@ -279,7 +288,10 @@ def test_openai_key_is_never_sent_to_other_servers(monkeypatch):
     assert load_api_key(base_url="http://localhost:8080/v1") is None
     monkeypatch.setenv("FOOTQA_LLM_API_KEY", "sk-llm")
     assert load_api_key(base_url="https://openrouter.ai/api/v1") == "sk-llm"
-    assert load_api_key(base_url=None) == "sk-openai"
+    import core.llm
+
+    monkeypatch.setattr(core.llm, "BASE_URL", None)  # OpenAI
+    assert load_api_key() == "sk-openai"
 
 
 def test_cost_is_summed_when_reported(db):
@@ -300,7 +312,62 @@ def test_cost_is_summed_when_reported(db):
 def test_extra_body_is_sent(db, monkeypatch):
     import core.agent
 
-    monkeypatch.setattr(core.agent, "request_options", lambda: {"extra_body": {"provider": {"require_parameters": True}}})
+    monkeypatch.setattr(core.agent, "request_options", lambda *a, **k: {"extra_body": {"provider": {"require_parameters": True}}})
     client = FakeClient(reply("Hi."))
     FootballAgent(db_file=db, client=client).ask("hello")
     assert client.requests[0]["extra_body"] == {"provider": {"require_parameters": True}}
+
+
+def test_default_is_openrouter_with_mistral(monkeypatch):
+    from core import llm
+
+    _no_keys(monkeypatch)
+    # Nothing set: OpenRouter is the target (keyword mode until a key is set).
+    assert llm._resolve_base_url() == llm.OPENROUTER_URL
+    assert llm._default_model(llm.OPENROUTER_URL) == "mistralai/mistral-5-nano"
+    # An OpenRouter key: OpenRouter, even if an OpenAI key is also set.
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or")
+    assert llm._resolve_base_url() == llm.OPENROUTER_URL
+    # Only an OpenAI key: OpenAI with gpt-5-mini, as before the switch.
+    monkeypatch.delenv("OPENROUTER_API_KEY")
+    assert llm._resolve_base_url() is None and llm._default_model(None) == "gpt-5-mini"
+    # An explicit server wins.
+    monkeypatch.setenv("FOOTQA_LLM_BASE_URL", "http://localhost:8080/v1")
+    assert llm._resolve_base_url() == "http://localhost:8080/v1"
+    # FOOTQA_MODEL overrides; a bare OpenAI name works on OpenRouter.
+    monkeypatch.setenv("FOOTQA_MODEL", "gpt-5-mini")
+    assert llm._default_model(llm.OPENROUTER_URL) == "openai/gpt-5-mini"
+    monkeypatch.setenv("FOOTQA_MODEL", "qwen/qwen3.7-flash")
+    assert llm._default_model(llm.OPENROUTER_URL) == "qwen/qwen3.7-flash"
+
+
+def test_openrouter_request_options(monkeypatch):
+    from core import llm
+
+    monkeypatch.setattr(llm, "EXTRA_BODY", None)
+    body = llm.request_options(llm.OPENROUTER_URL)["extra_body"]
+    assert body["models"] == ["qwen/qwen3.7-flash", "deepseek/deepseek-v4.1-flash-1214"]
+    assert body["provider"] == {"require_parameters": True, "data_collection": "deny"}
+    assert "models" not in llm.request_options(llm.OPENROUTER_URL, fallbacks=False)["extra_body"]
+    assert llm.request_options("http://localhost:8080/v1") == {}
+    # Changing the returned options never changes the defaults.
+    body["models"].append("x")
+    assert len(llm.OPENROUTER_OPTIONS["models"]) == 2
+    # FOOTQA_LLM_EXTRA_BODY replaces the defaults; {} sends nothing.
+    monkeypatch.setattr(llm, "EXTRA_BODY", {})
+    assert llm.request_options(llm.OPENROUTER_URL) == {}
+
+
+def test_agent_sends_openrouter_options(db, monkeypatch):
+    from core import llm
+
+    monkeypatch.setattr(llm, "EXTRA_BODY", None)
+    client = FakeClient(reply("Hi."))
+    client.base_url = "https://openrouter.ai/api/v1/"
+    FootballAgent(db_file=db, client=client).ask("hello")
+    assert client.requests[0]["extra_body"]["models"][0] == "qwen/qwen3.7-flash"
+    client = FakeClient(reply("Hi."))
+    client.base_url = "https://openrouter.ai/api/v1/"
+    FootballAgent(db_file=db, client=client, fallbacks=False).ask("hello")
+    assert "models" not in client.requests[0]["extra_body"]

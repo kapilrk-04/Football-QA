@@ -1,7 +1,7 @@
 """Smoke test: send real questions through the full agent and check the answers.
 
-Unlike the unit tests, this uses a real model (OpenAI by default, or any
-OpenAI-compatible server with --base-url), so it checks
+Unlike the unit tests, this uses a real model (the configured one, by default
+mistral-5-nano on OpenRouter; any OpenAI-compatible server with --base-url), so it checks
 that the model picks sensible skills, recovers from errors, and answers from
 the data rather than from memory. Each run costs a little API credit
 (roughly 10-20k tokens per case).
@@ -9,7 +9,7 @@ the data rather than from memory. Each run costs a little API credit
     python scripts/smoke_test.py                    # all cases
     python scripts/smoke_test.py --only biggest_win follow_up -v
     python scripts/smoke_test.py --repeat 3         # flakiness check
-    python scripts/smoke_test.py --model gpt-5 --json report.json
+    python scripts/smoke_test.py --model openai/gpt-5-mini --json report.json
 
     # on the server
     docker compose exec app python scripts/smoke_test.py
@@ -123,7 +123,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--only", nargs="+", metavar="ID", help="run only these case ids")
     parser.add_argument("--model", default=DEFAULT_MODEL, help="model name (default: %(default)s)")
-    parser.add_argument("--base-url", help="OpenAI-compatible server, e.g. http://localhost:8080/v1 (default: FOOTQA_LLM_BASE_URL or OpenAI)")
+    parser.add_argument("--base-url", help="OpenAI-compatible server (default: as configured, normally OpenRouter)")
     parser.add_argument("--db", default=DB_PATH, help="SQLite file (default: %(default)s)")
     parser.add_argument("--cases", type=Path, default=CASES_FILE)
     parser.add_argument("--repeat", type=int, default=1, help="run each case N times")
@@ -140,9 +140,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         cases = [c for c in cases if c["id"] in args.only]
     client = make_client(base_url=args.base_url)
     if client is None:
-        print("No model configured: set OPENAI_API_KEY (or put it in config.json), or pass --base-url. Nothing was run.", file=sys.stderr)
+        print("No model configured: set OPENROUTER_API_KEY (or another server's key, see core/llm.py). Nothing was run.", file=sys.stderr)
         return 2
-    agent = FootballAgent(db_file=args.db, client=client, model=args.model)
+    # Testing a specific model: no fallbacks, so its own failures show.
+    agent = FootballAgent(db_file=args.db, client=client, model=args.model, fallbacks=args.model == DEFAULT_MODEL)
     fixtures_loaded = has_fixture_data(args.db)
 
     print(f"Smoke test: {len(cases)} cases x {args.repeat}, model {args.model}, db {args.db}\n")

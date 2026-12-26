@@ -11,7 +11,7 @@
 #   seed       one-shot: copies the bundled DB into the data volume on first start
 #   kafka-ui   optional, `docker compose --profile debug up -d`, on 127.0.0.1:8080
 #   llm        optional, `docker compose --profile local-llm up -d`: a llama.cpp
-#              server for a self-hosted model instead of OpenAI (see training/README.md)
+#              server for a self-hosted model instead of OpenRouter (see training/README.md)
 #
 # The SQLite DB lives in the `footyapp-data` volume and survives rebuilds.
 

@@ -8,16 +8,16 @@ FootyApp answers natural-language questions about the top five European football
  .co.uk / .org ──┼► (daily)     topic      (upsert)                         Gradio   │    :7860
                  │                                                          + agent  │
                  └───────────────────────────────────────────────────────────┬──────┘
-                                OpenAI API, or a self-hosted model ◄──┘ tool calls
+                              OpenRouter (default), OpenAI or self-hosted ◄──┘ tool calls
 ```
 
 ## Code overview
 - `app.py`: the Gradio chat UI. Supports follow-up questions and shows which skills answered each one.
 - `skills/`: one folder per capability the agent can use (see [skills/README.md](skills/README.md)).
-- `core/agent.py`: the agent. With an OpenAI key it runs a tool-calling loop over the skills. Without one it routes by keywords and renders the raw result.
+- `core/agent.py`: the agent. With a model configured it runs a tool-calling loop over the skills. Without one it routes by keywords and renders the raw result.
 - `core/skills.py`: loads `skills/`, builds the tool definitions, and validates arguments, including mapping team names onto the DB's names.
 - `core/teams.py`: team-name mapping ("Manchester United FC" → "Man United"), shared by the agent and the pipeline.
-- `core/llm.py`: model client setup: OpenAI, or any OpenAI-compatible server (vLLM, Ollama, llama.cpp...).
+- `core/llm.py`: model client setup: OpenRouter by default, OpenAI, or any OpenAI-compatible server (vLLM, Ollama, llama.cpp...).
 - `core/traces.py`: optional logging of conversations and thumbs up/down, as fine-tuning data.
 - `training/`: the path to a fine-tuned small model: synthetic questions, a tool-selection eval, distillation and LoRA training (see [training/README.md](training/README.md)).
 - `core/db.py`, `core/analysis.py`, `core/query_analysis.py`: query and analysis helpers.
@@ -36,29 +36,28 @@ Each skill's guidance is sent back with its first result, so it only costs token
 Twelve skills ship today: `head_to_head`, `team_record`, `team_form`, `league_table`, `record_vs_opponents`, `team_stats`, `match_search`, `referee_stats`, `league_stats`, `upcoming_fixtures`, `list_teams`, and a read-only `sql_query` fallback. To add one, copy `skills/_template`; nothing else needs editing. See [skills/README.md](skills/README.md).
 
 Configuration:
-- `OPENAI_API_KEY`: set it in the environment, or in `config.json` under `OPENAI_API_KEY` (the older `openai_key` also works). Without a key the app runs in keyword mode.
-- `FOOTQA_MODEL`: the model to use. Default `gpt-5-mini`; any chat model with tool calling works.
-- `FOOTQA_LLM_BASE_URL`: use any OpenAI-compatible server instead of OpenAI, e.g. `http://localhost:8080/v1` for llama.cpp, `http://localhost:11434/v1` for Ollama, or a vLLM server. No key needed for a local server; `FOOTQA_LLM_API_KEY` if it needs one. If the model writes its tool calls as text (`<tool_call>{...}</tool_call>`, common with small models), the agent parses those too.
+- `OPENROUTER_API_KEY`: enables the agent. The default model is `mistralai/mistral-5-nano` on [OpenRouter](https://openrouter.ai), with `qwen/qwen3.7-flash` and `deepseek/deepseek-v4.1-flash-1214` as fallbacks (see [Choosing a model](#choosing-a-model-openrouter)). Without any key the app runs in keyword mode.
+- `FOOTQA_MODEL`: use another model, e.g. `qwen/qwen3.7-flash` or `openai/gpt-5-mini`.
+- `OPENAI_API_KEY` (legacy): with only an OpenAI key and no OpenRouter key, the app uses OpenAI's `gpt-5-mini` directly, as it did before. Set it in the environment, or in `config.json` under `OPENAI_API_KEY` (the older `openai_key` also works).
+- `FOOTQA_LLM_BASE_URL`: use any other OpenAI-compatible server, e.g. `http://localhost:8080/v1` for llama.cpp, `http://localhost:11434/v1` for Ollama, or a vLLM server. No key needed for a local server; `FOOTQA_LLM_API_KEY` if it needs one. If the model writes its tool calls as text (`<tool_call>{...}</tool_call>`, common with small models), the agent parses those too.
 - `FOOTQA_TRACE_DIR`: log every conversation, and add thumbs up/down buttons, to collect fine-tuning data. Off by default, because traces contain users' questions.
 
 ## Choosing a model (OpenRouter)
-[OpenRouter](https://openrouter.ai) serves hundreds of models, OpenAI's included, behind one OpenAI-compatible API and one key, and reports the exact cost of each request. Switching is configuration only:
-```
-FOOTQA_LLM_BASE_URL=https://openrouter.ai/api/v1
-OPENROUTER_API_KEY=sk-or-...
-FOOTQA_MODEL=mistralai/mistral-5-nano
-FOOTQA_LLM_EXTRA_BODY={"models": ["qwen/qwen3.7-flash", "deepseek/deepseek-v4.1-flash-1214"], "provider": {"require_parameters": true, "data_collection": "deny"}}
-```
-`models` lists fallbacks, tried in order if the main model fails or is unavailable. `require_parameters` sends requests only to providers that support tool calling. `data_collection: "deny"` skips providers that keep or train on prompts.
+The app uses [OpenRouter](https://openrouter.ai) by default. It serves hundreds of models, OpenAI's included, behind one OpenAI-compatible API and one key, and reports the exact cost of each request. The defaults, in `core/llm.py`:
+- model `mistralai/mistral-5-nano`;
+- fallbacks `qwen/qwen3.7-flash`, then `deepseek/deepseek-v4.1-flash-1214`, tried in order if the main model fails or is unavailable;
+- only providers that support tool calling (`require_parameters`), and none that keep or train on prompts (`data_collection: "deny"`).
+
+`FOOTQA_MODEL` changes the model. `FOOTQA_LLM_EXTRA_BODY` (JSON) replaces the fallbacks and provider rules.
 
 Measured in December 2026 with the same prompts and skills as the app:
 
 | Model | Right skills | Right skills and arguments | Smoke test (10 cases) | Cost per 1000 questions | Time per question |
 |---|---|---|---|---|---|
 | `anthropic/claude-haiku-5.5` | 94% | 90% | 10/10 | $1.83 | 3.4 s |
-| **`mistralai/mistral-5-nano`** | 91% | 88% | 10/10 | **$0.20** | 3.2 s |
+| **`mistralai/mistral-5-nano`** (default) | 91% | 88% | 10/10 | **$0.20** | 3.2 s |
 | `qwen/qwen3.7-flash` | 91% | 86% | 10/10 | $0.23 | 11.6 s |
-| `openai/gpt-5-mini` (current) | 94% | 84% | 10/10 | $1.78 | 8.4 s |
+| `openai/gpt-5-mini` (previous default) | 94% | 84% | 10/10 | $1.78 | 8.4 s |
 | `openai/gpt-oss-120b` | 94% | 83% | 7/10 | $0.76 | 2.2 s |
 | `google/gemini-3.1-flash-lite` | 91% | 81% | - | - | - |
 | `deepseek/deepseek-v4.1-flash-1214` | 81% | 75% | 10/10 | $0.32 | 3.2 s |
@@ -67,7 +66,7 @@ Measured in December 2026 with the same prompts and skills as the app:
 | `qwen/qwen3-30b-a3b-instruct-2507` | 98% | 64% | - | - | - |
 | `openai/gpt-5-nano` | 83% | 56% | - | - | - |
 
-"Right skills" and "Right skills and arguments" come from `scripts/eval_routing.py`: 81 held-out questions, scoring the model's first tool calls. With 81 questions, gaps of a few points are within noise. Smoke test, cost and time come from `scripts/smoke_test.py`, which runs full questions through the agent. Cost and time are averages over its 10 runnable cases (the fixtures case needs live data). Prices are OpenRouter's at the time, and models come and go, so re-run before switching:
+"Right skills" and "Right skills and arguments" come from `scripts/eval_routing.py`: 81 held-out questions, scoring the model's first tool calls. With 81 questions, gaps of a few points are within noise. Smoke test, cost and time come from `scripts/smoke_test.py`, which runs full questions through the agent. Cost and time are averages over its 10 runnable cases (the fixtures case needs live data). Prices are OpenRouter's at the time, and models come and go, so re-run this now and then:
 ```
 python scripts/eval_routing.py --base-url https://openrouter.ai/api/v1 --workers 8 -q \
     --model mistralai/mistral-5-nano qwen/qwen3.7-flash openai/gpt-5-mini
@@ -82,9 +81,9 @@ Shelved for now: a GPU server costs more than OpenRouter at this app's traffic. 
 3. **Fine-tune** a LoRA adapter (`training/finetune_lora.py`, needs a GPU), check it against the held-out eval, and serve it with vLLM or as a GGUF via `docker compose --profile local-llm`.
 
 ## Smoke test with the real model
-The unit tests use a scripted stand-in for OpenAI. To check the real agent end to end (does the model pick sensible skills, recover from errors, and answer from the data rather than from memory?), run:
+The unit tests use a scripted stand-in for the model. To check the real agent end to end (does the model pick sensible skills, recover from errors, and answer from the data rather than from memory?), run:
 ```
-python scripts/smoke_test.py                         # locally, with OPENAI_API_KEY set
+python scripts/smoke_test.py                         # locally, with OPENROUTER_API_KEY set
 docker compose exec app python scripts/smoke_test.py # on the server
 ```
 It sends the questions in `scripts/smoke_cases.yaml` through the agent, then checks for each one:
@@ -112,7 +111,7 @@ python app.py            # http://localhost:7860
 Runs on any Linux machine with Docker. About 2 GB of RAM is enough, most of it for Kafka.
 ```
 git clone <this repo> && cd Football-QA
-cp .env.example .env     # add OPENAI_API_KEY, FOOTBALL_DATA_ORG_TOKEN, FOOTQA_AUTH
+cp .env.example .env     # add OPENROUTER_API_KEY, FOOTBALL_DATA_ORG_TOKEN, FOOTQA_AUTH
 docker compose up -d --build
 ```
 This starts five services (see `docker-compose.yml`):
@@ -134,7 +133,7 @@ The database uses SQLite's WAL mode, so the app keeps answering while the consum
 - Upgrade: `git pull && docker compose up -d --build`. The database volume is kept.
 
 **Before exposing it publicly:**
-- Set `FOOTQA_AUTH` so strangers can't spend your OpenAI credits.
+- Set `FOOTQA_AUTH` so strangers can't spend your API credit.
 - Put a reverse proxy with TLS in front of port 7860, e.g. Caddy: `reverse_proxy localhost:7860`.
 - Kafka only listens on 127.0.0.1.
 
@@ -240,7 +239,8 @@ Covers:
 - team mapping and schema validation;
 - the sink's upsert and merge rules;
 - every skill, checked against settled historical results;
-- the agent's tool-calling loop, using a scripted stand-in for the OpenAI client;
+- the agent's tool-calling loop, using a scripted stand-in for the model client;
+- which model and server are used by default, and the OpenRouter options sent;
 - keyword routing and the scheduler;
 - the smoke-test runner, including a check that every fact its cases expect is in the data;
 - the training tools: text tool-call parsing, traces and feedback, that every synthetic question's gold call runs and grades as correct, the grader, and the SFT dataset filters.

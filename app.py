@@ -4,10 +4,10 @@
 
 Environment:
     FOOTQA_DB_PATH      SQLite file (default match_db.sqlite3)
-    OPENAI_API_KEY      enables the LLM agent; without it, keyword routing
-    FOOTQA_MODEL        model name (default gpt-5-mini)
-    FOOTQA_LLM_BASE_URL any OpenAI-compatible server instead of OpenAI
-                        (vLLM, Ollama, llama.cpp...; see core/llm.py)
+    OPENROUTER_API_KEY  enables the LLM agent (default model mistral-5-nano);
+                        without any key, keyword routing. See core/llm.py for
+                        OpenAI and other servers.
+    FOOTQA_MODEL        override the model
     FOOTQA_TRACE_DIR    log conversations and thumbs up/down here, as
                         fine-tuning data (off when unset; see core/traces.py)
     FOOTQA_AUTH         optional logins, "user:password,user2:password2"
@@ -59,7 +59,7 @@ def data_status() -> str:
             refreshed = conn.execute("SELECT MAX(updated_at) FROM fixtures").fetchone()[0]
     finally:
         conn.close()
-    mode = f"LLM agent ({describe_backend(agent.model)})" if agent.client else "keyword mode (set OPENAI_API_KEY or FOOTQA_LLM_BASE_URL for the full agent)"
+    mode = f"LLM agent: {describe_backend(agent.model)}" if agent.client else "keyword mode (set OPENROUTER_API_KEY for the full agent)"
     parts = [f"Latest result in the data: **{latest}**"]
     parts.append(f"last refresh: **{refreshed[:16].replace('T', ' ')} UTC**" if refreshed else "no live feed connected yet")
     parts.append(mode)
