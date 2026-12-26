@@ -14,7 +14,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from .config import DB_PATH, FIXTURES_TABLE
 from .db import get_unique_teams
-from .llm import DEFAULT_MODEL, make_client
+from .llm import DEFAULT_MODEL, add_usage, make_client, request_options
 from .query_analysis import extract_teams, infer_league_from_query
 from .skills import MAX_RESULT_CHARS, SkillContext, SkillRegistry
 
@@ -55,8 +55,9 @@ class AgentResult:
     answer: str
     tool_calls: List[ToolCall] = field(default_factory=list)
     mode: str = "llm"  # "llm" or "keyword"
-    # Token counts summed over every model call for this question.
-    usage: Dict[str, int] = field(default_factory=lambda: {"prompt_tokens": 0, "completion_tokens": 0, "model_calls": 0})
+    # Token counts summed over every model call for this question, plus
+    # "cost_usd" when the server reports costs (OpenRouter does).
+    usage: Dict[str, Any] = field(default_factory=lambda: {"prompt_tokens": 0, "completion_tokens": 0, "model_calls": 0})
     # The full conversation sent to the model, ending with the answer: what
     # gets logged as training data (see core/traces.py).
     messages: List[Dict[str, Any]] = field(default_factory=list)
@@ -125,11 +126,9 @@ class FootballAgent:
                 tools=tools,
                 # On the last step, force a written answer from what we have.
                 tool_choice="none" if final_step else "auto",
+                **request_options(),
             )
-            usage["model_calls"] += 1
-            if getattr(resp, "usage", None) is not None:
-                usage["prompt_tokens"] += getattr(resp.usage, "prompt_tokens", 0) or 0
-                usage["completion_tokens"] += getattr(resp.usage, "completion_tokens", 0) or 0
+            add_usage(usage, resp)
             msg = resp.choices[0].message
             content = msg.content or ""
             requested = structured_tool_calls(msg)

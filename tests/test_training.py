@@ -262,3 +262,45 @@ def test_loss_mask_covers_only_the_models_turns(monkeypatch):
     trained = tok.decode([i for i, lab in zip(ex["input_ids"], ex["labels"]) if lab != IGNORE])
     assert '"team_form"' in trained and "Arsenal are in good form." in trained
     assert "HISTORY" not in trained and "Arsenal form?" not in trained and '{"result"' not in trained
+
+
+# --- OpenRouter ----------------------------------------------------------------
+
+def test_openai_key_is_never_sent_to_other_servers(monkeypatch):
+    from core.llm import load_api_key
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai")
+    monkeypatch.delenv("FOOTQA_LLM_API_KEY", raising=False)
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    assert load_api_key(base_url="https://openrouter.ai/api/v1") is None
+    assert load_api_key(base_url="http://localhost:8080/v1") is None
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or")
+    assert load_api_key(base_url="https://openrouter.ai/api/v1") == "sk-or"
+    assert load_api_key(base_url="http://localhost:8080/v1") is None
+    monkeypatch.setenv("FOOTQA_LLM_API_KEY", "sk-llm")
+    assert load_api_key(base_url="https://openrouter.ai/api/v1") == "sk-llm"
+    assert load_api_key(base_url=None) == "sk-openai"
+
+
+def test_cost_is_summed_when_reported(db):
+    from types import SimpleNamespace
+
+    def costed(content=None, calls=None, cost=None):
+        r = reply(content, calls)
+        r.usage = SimpleNamespace(prompt_tokens=100, completion_tokens=10, cost=cost)
+        return r
+
+    client = FakeClient(costed(calls=[tool_call(1, "team_form", {"team": "Arsenal"})], cost=0.0004), costed("Good.", cost=0.0001))
+    out = FootballAgent(db_file=db, client=client).ask("Arsenal form?")
+    assert out.usage == {"prompt_tokens": 200, "completion_tokens": 20, "model_calls": 2, "cost_usd": 0.0005}
+    plain = FakeClient(costed(calls=[tool_call(1, "team_form", {"team": "Arsenal"})]), costed("Good."))
+    assert "cost_usd" not in FootballAgent(db_file=db, client=plain).ask("Arsenal form?").usage
+
+
+def test_extra_body_is_sent(db, monkeypatch):
+    import core.agent
+
+    monkeypatch.setattr(core.agent, "request_options", lambda: {"extra_body": {"provider": {"require_parameters": True}}})
+    client = FakeClient(reply("Hi."))
+    FootballAgent(db_file=db, client=client).ask("hello")
+    assert client.requests[0]["extra_body"] == {"provider": {"require_parameters": True}}

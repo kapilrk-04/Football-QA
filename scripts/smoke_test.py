@@ -48,6 +48,7 @@ class CaseResult:
     tool_errors: int = 0
     seconds: float = 0.0
     tokens: int = 0
+    cost_usd: Optional[float] = None
 
 
 def load_cases(path: Path = CASES_FILE) -> List[Dict[str, Any]]:
@@ -64,6 +65,8 @@ def load_cases(path: Path = CASES_FILE) -> List[Dict[str, Any]]:
 def evaluate(case: Dict[str, Any], answer: str, skills: Sequence[str]) -> List[str]:
     """Reasons the case failed; empty if it passed."""
     reasons = []
+    # Models write scores with any dash ("9–0") and wrap them in markdown.
+    answer = re.sub(r"[\u2010-\u2015\u2212]", "-", answer).replace("**", "")
     low = answer.lower()
     wanted = case.get("skills_any")
     if wanted and not set(wanted) & set(skills):
@@ -87,6 +90,7 @@ def run_case(agent: FootballAgent, case: Dict[str, Any], fixtures_loaded: bool) 
     history: List[Dict[str, str]] = []
     skills: List[str] = []
     errors = tokens = 0
+    cost: Optional[float] = None
     answer = ""
     started = time.monotonic()
     for turn in turns:
@@ -98,6 +102,8 @@ def run_case(agent: FootballAgent, case: Dict[str, Any], fixtures_loaded: bool) 
         skills += [c.name for c in result.tool_calls]
         errors += sum("error" in c.result for c in result.tool_calls)
         tokens += result.usage["prompt_tokens"] + result.usage["completion_tokens"]
+        if "cost_usd" in result.usage:
+            cost = (cost or 0.0) + result.usage["cost_usd"]
         history += [{"role": "user", "content": turn}, {"role": "assistant", "content": answer}]
     reasons = evaluate(case, answer, skills)
     return CaseResult(
@@ -109,6 +115,7 @@ def run_case(agent: FootballAgent, case: Dict[str, Any], fixtures_loaded: bool) 
         tool_errors=errors,
         seconds=round(time.monotonic() - started, 1),
         tokens=tokens,
+        cost_usd=round(cost, 6) if cost is not None else None,
     )
 
 
@@ -144,7 +151,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         for _ in range(args.repeat):
             r = run_case(agent, case, fixtures_loaded)
             results.append(r)
-            detail = f"{r.seconds:5.1f}s {r.tokens:6d} tok  skills: {', '.join(r.skills) or '-'}"
+            price = f" ${r.cost_usd:.4f}" if r.cost_usd is not None else ""
+            detail = f"{r.seconds:5.1f}s {r.tokens:6d} tok{price}  skills: {', '.join(r.skills) or '-'}"
             if r.tool_errors and r.status == "PASS":
                 detail += f"  ({r.tool_errors} tool error(s), recovered)"
             print(f"{r.status:4}  {r.id:24} {detail if r.status != 'SKIP' else r.reasons[0]}")
@@ -156,11 +164,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     counts = {s: sum(r.status == s for r in results) for s in ("PASS", "FAIL", "SKIP")}
     tokens = sum(r.tokens for r in results)
     seconds = sum(r.seconds for r in results)
+    costs = [r.cost_usd for r in results if r.cost_usd is not None]
+    price = f" · ${sum(costs):.4f}" if costs else ""
     print(f"\n{counts['PASS']} passed, {counts['FAIL']} failed, {counts['SKIP']} skipped"
-          f" · {tokens:,} tokens · {seconds:.0f}s")
+          f" · {tokens:,} tokens · {seconds:.0f}s{price}")
     if args.json:
         args.json.write_text(json.dumps(
-            {"model": args.model, "summary": counts, "tokens": tokens, "results": [asdict(r) for r in results]},
+            {"model": args.model, "summary": counts, "tokens": tokens, "cost_usd": sum(costs) if costs else None, "results": [asdict(r) for r in results]},
             indent=2,
         ))
     return 1 if counts["FAIL"] else 0

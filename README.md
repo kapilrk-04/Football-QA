@@ -41,8 +41,42 @@ Configuration:
 - `FOOTQA_LLM_BASE_URL`: use any OpenAI-compatible server instead of OpenAI, e.g. `http://localhost:8080/v1` for llama.cpp, `http://localhost:11434/v1` for Ollama, or a vLLM server. No key needed for a local server; `FOOTQA_LLM_API_KEY` if it needs one. If the model writes its tool calls as text (`<tool_call>{...}</tool_call>`, common with small models), the agent parses those too.
 - `FOOTQA_TRACE_DIR`: log every conversation, and add thumbs up/down buttons, to collect fine-tuning data. Off by default, because traces contain users' questions.
 
+## Choosing a model (OpenRouter)
+[OpenRouter](https://openrouter.ai) serves hundreds of models, OpenAI's included, behind one OpenAI-compatible API and one key, and reports the exact cost of each request. Switching is configuration only:
+```
+FOOTQA_LLM_BASE_URL=https://openrouter.ai/api/v1
+OPENROUTER_API_KEY=sk-or-...
+FOOTQA_MODEL=mistralai/mistral-5-nano
+FOOTQA_LLM_EXTRA_BODY={"models": ["qwen/qwen3.7-flash", "deepseek/deepseek-v4.1-flash-1214"], "provider": {"require_parameters": true, "data_collection": "deny"}}
+```
+`models` lists fallbacks, tried in order if the main model fails or is unavailable. `require_parameters` sends requests only to providers that support tool calling. `data_collection: "deny"` skips providers that keep or train on prompts.
+
+Measured in December 2026 with the same prompts and skills as the app:
+
+| Model | Right skills | Right skills and arguments | Smoke test (10 cases) | Cost per 1000 questions | Time per question |
+|---|---|---|---|---|---|
+| `anthropic/claude-haiku-5.5` | 94% | 90% | 10/10 | $1.83 | 3.4 s |
+| **`mistralai/mistral-5-nano`** | 91% | 88% | 10/10 | **$0.20** | 3.2 s |
+| `qwen/qwen3.7-flash` | 91% | 86% | 10/10 | $0.23 | 11.6 s |
+| `openai/gpt-5-mini` (current) | 94% | 84% | 10/10 | $1.78 | 8.4 s |
+| `openai/gpt-oss-120b` | 94% | 83% | 7/10 | $0.76 | 2.2 s |
+| `google/gemini-3.1-flash-lite` | 91% | 81% | - | - | - |
+| `deepseek/deepseek-v4.1-flash-1214` | 81% | 75% | 10/10 | $0.32 | 3.2 s |
+| `qwen/qwen4-35b-a3b` | 86% | 74% | - | - | - |
+| `z-ai/glm-5.3-flash` | 95% | 74% | - | - | - |
+| `qwen/qwen3-30b-a3b-instruct-2507` | 98% | 64% | - | - | - |
+| `openai/gpt-5-nano` | 83% | 56% | - | - | - |
+
+"Right skills" and "Right skills and arguments" come from `scripts/eval_routing.py`: 81 held-out questions, scoring the model's first tool calls. With 81 questions, gaps of a few points are within noise. Smoke test, cost and time come from `scripts/smoke_test.py`, which runs full questions through the agent. Cost and time are averages over its 10 runnable cases (the fixtures case needs live data). Prices are OpenRouter's at the time, and models come and go, so re-run before switching:
+```
+python scripts/eval_routing.py --base-url https://openrouter.ai/api/v1 --workers 8 -q \
+    --model mistralai/mistral-5-nano qwen/qwen3.7-flash openai/gpt-5-mini
+python scripts/smoke_test.py --base-url https://openrouter.ai/api/v1 --model mistralai/mistral-5-nano
+```
+The 11-model routing comparison cost about $0.35 in total. Free variants (model IDs ending in `:free`) exist, but they are limited to 20 requests a minute and 50 a day (1000 a day once you have bought $10 of credits), and their providers may log prompts. At about $0.20 per 1000 questions, a paid model is the better choice.
+
 ## Moving to a self-hosted small model
-To stop paying per question, the plan is to serve a small open model yourself, fine-tuned on this app's own conversations. [training/README.md](training/README.md) has the details:
+Shelved for now: a GPU server costs more than OpenRouter at this app's traffic. The tools stay, because they work with any model. The plan was to serve a small open model yourself, fine-tuned on this app's own conversations. [training/README.md](training/README.md) has the details:
 1. **Measure** candidate models with `scripts/eval_routing.py`, which checks whether a model picks the right skills and arguments for synthetic questions with known correct calls, and with the smoke test (`--base-url`).
 2. **Collect data:** trace real conversations (`FOOTQA_TRACE_DIR`), and distill a strong model's verified answers (`scripts/distill.py`).
 3. **Fine-tune** a LoRA adapter (`training/finetune_lora.py`, needs a GPU), check it against the held-out eval, and serve it with vLLM or as a GGUF via `docker compose --profile local-llm`.

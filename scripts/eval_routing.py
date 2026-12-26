@@ -13,6 +13,10 @@ check a fine-tuned model against its base.
     # any OpenAI-compatible server: vLLM, Ollama, llama.cpp...
     python scripts/eval_routing.py --base-url http://localhost:8080/v1 --model qwen3-4b
 
+    # compare several OpenRouter models (OPENROUTER_API_KEY), with costs
+    python scripts/eval_routing.py --base-url https://openrouter.ai/api/v1 --workers 8 -q \\
+        --model openai/gpt-5-mini deepseek/deepseek-v4.1-flash-1214 qwen/qwen3.7-flash
+
     python scripts/eval_routing.py --split all --limit 50 --json eval.json -v
 
     # re-score a saved run after changing the grader (no model calls)
@@ -24,17 +28,19 @@ Exit code: 0 on success, 2 if it could not run.
 import argparse
 import collections
 import json
+import re
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from core.agent import FootballAgent, parse_text_tool_calls, structured_tool_calls  # noqa: E402
 from core.config import DB_PATH  # noqa: E402
-from core.llm import DEFAULT_MODEL, describe_backend, make_client  # noqa: E402
+from core.llm import DEFAULT_MODEL, add_usage, describe_backend, make_client, request_options  # noqa: E402
 from core.skills import SkillContext  # noqa: E402
 from training.grading import Grader  # noqa: E402
 from training.synth import generate  # noqa: E402
@@ -49,16 +55,18 @@ def load_questions(path: str, split: str, db: str, per_template: int) -> List[Di
     return [i for i in items if split == "all" or i["split"] == split]
 
 
-def first_step(agent: FootballAgent, question: str, ctx: SkillContext, max_tokens: int):
-    """The model's first reply: (calls as [(name, args dict)], text, usage)."""
+def first_step(agent: FootballAgent, question: str, ctx: SkillContext, max_tokens: int, temperature: Optional[float] = 0):
+    """The model's first reply: (calls as [(name, args dict)], text, usage dict)."""
     messages = [{"role": "system", "content": agent.system_prompt(ctx)}, {"role": "user", "content": question}]
+    extra = {} if temperature is None else {"temperature": temperature}
     resp = agent.client.chat.completions.create(
         model=agent.model,
         messages=messages,
         tools=agent.registry.tool_schemas(),
         tool_choice="auto",
-        temperature=0,
         max_tokens=max_tokens,
+        **extra,
+        **request_options(),
     )
     msg = resp.choices[0].message
     raw = structured_tool_calls(msg)
@@ -72,8 +80,9 @@ def first_step(agent: FootballAgent, question: str, ctx: SkillContext, max_token
         except ValueError:
             parsed = {"_unparseable": args}
         calls.append((name, parsed if isinstance(parsed, dict) else {"_unparseable": args}))
-    usage = getattr(resp, "usage", None)
-    return calls, text, (getattr(usage, "prompt_tokens", 0) or 0, getattr(usage, "completion_tokens", 0) or 0)
+    usage: Dict[str, Any] = {}
+    add_usage(usage, resp)
+    return calls, text, usage
 
 
 def report(results: List[Dict[str, Any]]) -> collections.Counter:
@@ -107,17 +116,68 @@ def regrade(path: str, db: str, verbose: bool) -> int:
     return 0
 
 
+def run_model(model: str, items: List[Dict[str, Any]], client: Any, args) -> Dict[str, Any]:
+    ctx = SkillContext(db_file=args.db)
+    agent = FootballAgent(db_file=args.db, client=client, model=model)
+    grader = Grader(ctx)
+    print(f"\n=== {describe_backend(model, args.base_url)}: {len(items)} questions", flush=True)
+
+    def one(item):
+        t0 = time.monotonic()
+        try:
+            calls, text, usage = first_step(agent, item["question"], ctx, args.max_tokens, args.temperature)
+            error = None
+        except Exception as exc:  # keep going; count it as a miss
+            calls, text, usage, error = [], "", {}, f"{type(exc).__name__}: {exc}"
+        return {**item, "predicted": [{"name": a, "args": b} for a, b in calls], "text": text[:500], "error": error,
+                "usage": usage, "latency_s": round(time.monotonic() - t0, 2), **grader.grade_item(calls, item)}
+
+    started = time.monotonic()
+    results: List[Dict[str, Any]] = []
+    with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
+        for n, rec in enumerate(pool.map(one, items), 1):
+            results.append(rec)
+            mark = "ok " if rec["args_ok"] else ("arg" if rec["tool_ok"] else "XX ")
+            if args.verbose or not args.quiet:
+                print(f"[{n:>3}/{len(items)}] {mark} {rec['question'][:70]}", flush=True)
+            if args.verbose and not rec["args_ok"]:
+                print(f"        gold: {json.dumps(rec['gold'])}\n        got:  {json.dumps(rec['predicted'])}"
+                      + (f"\n        error: {rec['error']}" if rec["error"] else ""))
+    elapsed = time.monotonic() - started
+    total = report(results)
+    n = max(total["n"], 1)
+    costs = [r["usage"].get("cost_usd") for r in results if r["usage"].get("cost_usd") is not None]
+    latencies = sorted(r["latency_s"] for r in results if not r["error"])
+    summary = {
+        "model": model, "base_url": args.base_url, "n": total["n"],
+        "tool_accuracy": total["tool"] / n, "args_accuracy": total["args"] / n,
+        "errors": sum(1 for r in results if r["error"]),
+        "seconds": round(elapsed, 1),
+        "median_latency_s": latencies[len(latencies) // 2] if latencies else None,
+        "tokens": {"prompt": sum(r["usage"].get("prompt_tokens", 0) for r in results),
+                   "completion": sum(r["usage"].get("completion_tokens", 0) for r in results)},
+        "cost_usd": round(sum(costs), 6) if costs else None,
+    }
+    cost = f", ${summary['cost_usd'] / n * 1000:.3f} per 1000 questions" if costs else ""
+    print(f"{elapsed:.0f}s, median {summary['median_latency_s']}s per question, {summary['errors']} errors{cost}")
+    return {"summary": summary, "results": results}
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--questions", help="JSONL from generate_questions.py (default: generate a fresh set)")
     parser.add_argument("--split", default="test", choices=["train", "test", "all"])
     parser.add_argument("--per-template", type=int, default=9, help="when generating (default %(default)s)")
     parser.add_argument("--limit", type=int, help="stop after this many questions")
-    parser.add_argument("--model", default=DEFAULT_MODEL)
+    parser.add_argument("--model", nargs="+", default=[DEFAULT_MODEL], help="one or more models to compare")
     parser.add_argument("--base-url", help="OpenAI-compatible server (default: FOOTQA_LLM_BASE_URL or OpenAI)")
-    parser.add_argument("--max-tokens", type=int, default=400)
+    parser.add_argument("--max-tokens", type=int, default=2000, help="room for reasoning models to think (default %(default)s)")
+    parser.add_argument("--temperature", type=lambda v: None if v == "none" else float(v), default=0.0,
+                        help="default 0; 'none' to not send it (some reasoning models refuse it)")
+    parser.add_argument("--workers", type=int, default=1, help="parallel requests (hosted APIs: 8 is fine)")
     parser.add_argument("--db", default=DB_PATH)
-    parser.add_argument("--json", help="write per-question results here")
+    parser.add_argument("--json", help="write per-question results here (one file per model when comparing)")
+    parser.add_argument("-q", "--quiet", action="store_true", help="only print the summaries")
     parser.add_argument("-v", "--verbose", action="store_true", help="print every miss")
     parser.add_argument("--regrade", metavar="JSON", help="re-score the predictions saved in an earlier --json file")
     args = parser.parse_args(argv)
@@ -126,44 +186,27 @@ def main(argv=None) -> int:
 
     client = make_client(base_url=args.base_url)
     if client is None:
-        print("No model configured: set OPENAI_API_KEY, or pass --base-url.", file=sys.stderr)
+        print("No model configured: set OPENAI_API_KEY, or pass --base-url (and its key).", file=sys.stderr)
         return 2
     items = load_questions(args.questions, args.split, args.db, args.per_template)[: args.limit]
-    ctx = SkillContext(db_file=args.db)
-    agent = FootballAgent(db_file=args.db, client=client, model=args.model)
-    grader = Grader(ctx)
-    print(f"{len(items)} questions, {describe_backend(args.model, args.base_url)}\n")
 
-    results = []
-    tokens = [0, 0]
-    started = time.monotonic()
-    for n, item in enumerate(items, 1):
-        t0 = time.monotonic()
-        try:
-            calls, text, usage = first_step(agent, item["question"], ctx, args.max_tokens)
-            error = None
-        except Exception as exc:  # keep going; count it as a miss
-            calls, text, usage, error = [], "", (0, 0), f"{type(exc).__name__}: {exc}"
-        grade = grader.grade_item(calls, item)
-        tokens[0] += usage[0]
-        tokens[1] += usage[1]
-        rec = {**item, "predicted": [{"name": a, "args": b} for a, b in calls], "text": text[:500], "error": error,
-               "latency_s": round(time.monotonic() - t0, 2), **grade}
-        results.append(rec)
-        mark = "ok " if grade["args_ok"] else ("arg" if grade["tool_ok"] else "XX ")
-        print(f"[{n:>3}/{len(items)}] {mark} {item['question'][:70]}", flush=True)
-        if args.verbose and not grade["args_ok"]:
-            print(f"        gold: {json.dumps(item['gold'])}\n        got:  {json.dumps(rec['predicted'])}" + (f"\n        error: {error}" if error else ""))
+    runs = []
+    for model in args.model:
+        run = run_model(model, items, client, args)
+        runs.append(run)
+        if args.json:
+            path = Path(args.json)
+            if len(args.model) > 1:
+                path = path.with_name(f"{path.stem}-{re.sub(r'[^A-Za-z0-9.-]+', '_', model)}{path.suffix}")
+            path.write_text(json.dumps(run, indent=2, ensure_ascii=False))
 
-    total = report(results)
-    elapsed = time.monotonic() - started
-    if total["n"]:
-        print(f"\n{elapsed:.0f}s ({elapsed / total['n']:.1f}s per question), tokens: {tokens[0]} prompt, {tokens[1]} completion")
-    if args.json:
-        summary = {"model": args.model, "base_url": args.base_url, "n": total["n"],
-                   "tool_accuracy": total["tool"] / max(total["n"], 1), "args_accuracy": total["args"] / max(total["n"], 1),
-                   "seconds": round(elapsed, 1), "tokens": {"prompt": tokens[0], "completion": tokens[1]}}
-        Path(args.json).write_text(json.dumps({"summary": summary, "results": results}, indent=2, ensure_ascii=False))
+    if len(runs) > 1:
+        print(f"\n{'model':<44}{'tools':>7}{'args':>7}{'errors':>8}{'median s':>10}{'$/1000 q':>10}")
+        for run in sorted(runs, key=lambda r: -r["summary"]["args_accuracy"]):
+            s = run["summary"]
+            per_k = f"{s['cost_usd'] / max(s['n'], 1) * 1000:.3f}" if s["cost_usd"] is not None else "-"
+            print(f"{s['model'][:43]:<44}{s['tool_accuracy']:>7.0%}{s['args_accuracy']:>7.0%}{s['errors']:>8}"
+                  f"{s['median_latency_s'] or 0:>10.1f}{per_k:>10}")
     return 0
 
 

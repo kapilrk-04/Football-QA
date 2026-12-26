@@ -176,7 +176,9 @@ def _league_home_table(s: Sampler):
 
 def _league_this_season(s: Sampler):
     lg = s.league()
-    return {"league": s.say_league(lg)}, [call("league_table", league=lg, season=s.current)]
+    table = call("league_table", league=lg, season=s.current)
+    # "How does X look?" is vague: adding the league's scoring stats is fine.
+    return {"league": s.say_league(lg)}, Alternatives([table], [table, call("league_stats", league=lg, season=s.current)])
 
 
 def _h2h(s: Sampler):

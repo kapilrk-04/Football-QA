@@ -117,3 +117,10 @@ def test_cli_without_key_exits_2(monkeypatch, capsys):
     monkeypatch.chdir(REPO / "tests")  # no config.json here
     assert smoke.main(["--only", "invincibles"]) == 2
     assert "No model configured" in capsys.readouterr().err
+
+
+def test_scores_match_whatever_dash_the_model_uses():
+    case = {"answer_contains": ["9-0"]}
+    assert smoke.evaluate(case, "won **9–0** at home", []) == []
+    assert smoke.evaluate(case, "won 9—0", []) == []
+    assert smoke.evaluate(case, "won 8-0", []) != []
