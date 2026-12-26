@@ -57,6 +57,10 @@ class AgentResult:
     mode: str = "llm"  # "llm" or "keyword"
     # Token counts summed over every model call for this question.
     usage: Dict[str, int] = field(default_factory=lambda: {"prompt_tokens": 0, "completion_tokens": 0, "model_calls": 0})
+    # The full conversation sent to the model, ending with the answer: what
+    # gets logged as training data (see core/traces.py).
+    messages: List[Dict[str, Any]] = field(default_factory=list)
+    model: Optional[str] = None
 
     def trace(self) -> List[Dict[str, Any]]:
         return [asdict(c) for c in self.tool_calls]
@@ -109,6 +113,10 @@ class FootballAgent:
         guided = set()
         usage = {"prompt_tokens": 0, "completion_tokens": 0, "model_calls": 0}
 
+        def finish(answer: str) -> AgentResult:
+            messages.append({"role": "assistant", "content": answer})
+            return AgentResult(answer=answer, tool_calls=calls, usage=usage, messages=messages, model=self.model)
+
         for step in range(self.max_steps + 1):
             final_step = step == self.max_steps
             resp = self.client.chat.completions.create(
@@ -123,35 +131,35 @@ class FootballAgent:
                 usage["prompt_tokens"] += getattr(resp.usage, "prompt_tokens", 0) or 0
                 usage["completion_tokens"] += getattr(resp.usage, "completion_tokens", 0) or 0
             msg = resp.choices[0].message
-            tool_calls = getattr(msg, "tool_calls", None) or []
-            if not tool_calls or final_step:
-                answer = (msg.content or "").strip() or "I couldn't produce an answer."
-                return AgentResult(answer=answer, tool_calls=calls, usage=usage)
+            content = msg.content or ""
+            requested = structured_tool_calls(msg)
+            if not requested:
+                # Small open models often write the call as text instead of
+                # using the tool-call field (e.g. when the server's parser
+                # is not configured); accept those too.
+                requested, content = parse_text_tool_calls(content, self.registry.skills)
+            if final_step or not requested:
+                return finish(content.strip() or "I couldn't produce an answer.")
 
             messages.append(
                 {
                     "role": "assistant",
-                    "content": msg.content,
+                    "content": content or None,
                     "tool_calls": [
-                        {"id": tc.id, "type": "function", "function": {"name": tc.function.name, "arguments": tc.function.arguments}}
-                        for tc in tool_calls
+                        {"id": cid, "type": "function", "function": {"name": name, "arguments": args}}
+                        for cid, name, args in requested
                     ],
                 }
             )
-            for tc in tool_calls:
-                name = tc.function.name
-                result = self.registry.call(name, tc.function.arguments, ctx)
-                try:
-                    parsed_args = json.loads(tc.function.arguments or "{}")
-                except ValueError:
-                    parsed_args = {"_raw": tc.function.arguments}
-                calls.append(ToolCall(name=name, arguments=parsed_args, result=result))
+            for cid, name, args in requested:
+                result = self.registry.call(name, args, ctx)
+                calls.append(ToolCall(name=name, arguments=_args_dict(args), result=result))
                 payload: Dict[str, Any] = {"result": result}
                 skill = self.registry.skills.get(name)
                 if skill and skill.guidance and name not in guided:
                     payload["guidance"] = skill.guidance  # sent once per question
                     guided.add(name)
-                messages.append({"role": "tool", "tool_call_id": tc.id, "content": _truncate_json(payload)})
+                messages.append({"role": "tool", "tool_call_id": cid, "content": _truncate_json(payload)})
         raise AssertionError("unreachable")
 
     # -- no-LLM fallback -----------------------------------------------------
@@ -194,6 +202,60 @@ def _history_messages(history: Sequence[Dict[str, Any]], keep: int = 10) -> List
         if role in ("user", "assistant") and isinstance(content, str) and content.strip():
             out.append({"role": role, "content": content})
     return out
+
+
+def structured_tool_calls(msg: Any) -> List[Tuple[str, str, str]]:
+    out = []
+    for tc in getattr(msg, "tool_calls", None) or []:
+        args = tc.function.arguments
+        out.append((tc.id, tc.function.name, args if isinstance(args, str) else json.dumps(args)))
+    return out
+
+
+_TOOL_CALL_TAG = re.compile(r"<tool_call>\s*(.*?)\s*(?:</tool_call>|$)", re.S)
+
+
+def parse_text_tool_calls(content: str, known: Dict[str, Any]) -> Tuple[List[Tuple[str, str, str]], str]:
+    """Tool calls written into the message text, in the formats small models use:
+    Hermes/Qwen `<tool_call>{...}</tool_call>`, Mistral `[TOOL_CALLS] [...]`,
+    or a bare JSON object or list. Returns (calls, remaining text). Only
+    names of real skills count, so ordinary JSON in an answer is left alone."""
+    if not content or ("{" not in content):
+        return [], content
+    blobs = _TOOL_CALL_TAG.findall(content)
+    rest = _TOOL_CALL_TAG.sub("", content) if blobs else ""
+    if not blobs:
+        stripped = content.strip()
+        stripped = re.sub(r"^(\[TOOL_CALLS\]|<\|python_tag\|>)\s*", "", stripped)
+        stripped = re.sub(r"^```(?:json)?\s*|\s*```$", "", stripped)
+        if not stripped.startswith(("{", "[")):
+            return [], content
+        blobs = [stripped]
+    calls = []
+    for blob in blobs:
+        try:
+            data = json.loads(blob)
+        except ValueError:
+            return [], content
+        for item in data if isinstance(data, list) else [data]:
+            if not isinstance(item, dict):
+                return [], content
+            name = item.get("name") or (item.get("function") or {}).get("name")
+            args = item.get("arguments", item.get("parameters", (item.get("function") or {}).get("arguments", {})))
+            if name not in known:
+                return [], content
+            calls.append((f"text_call_{len(calls) + 1}", name, args if isinstance(args, str) else json.dumps(args)))
+    return calls, rest.strip()
+
+
+def _args_dict(args: Any) -> Dict[str, Any]:
+    if isinstance(args, dict):
+        return args
+    try:
+        parsed = json.loads(args or "{}")
+        return parsed if isinstance(parsed, dict) else {"_raw": args}
+    except (TypeError, ValueError):
+        return {"_raw": args}
 
 
 def _truncate_json(payload: Dict[str, Any], limit: int = MAX_RESULT_CHARS) -> str:

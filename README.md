@@ -8,7 +8,7 @@ FootyApp answers natural-language questions about the top five European football
  .co.uk / .org ──┼► (daily)     topic      (upsert)                         Gradio   │    :7860
                  │                                                          + agent  │
                  └───────────────────────────────────────────────────────────┬──────┘
-                                                               OpenAI API ◄──┘ tool calls
+                                OpenAI API, or a self-hosted model ◄──┘ tool calls
 ```
 
 ## Code overview
@@ -17,7 +17,9 @@ FootyApp answers natural-language questions about the top five European football
 - `core/agent.py`: the agent. With an OpenAI key it runs a tool-calling loop over the skills. Without one it routes by keywords and renders the raw result.
 - `core/skills.py`: loads `skills/`, builds the tool definitions, and validates arguments, including mapping team names onto the DB's names.
 - `core/teams.py`: team-name mapping ("Manchester United FC" → "Man United"), shared by the agent and the pipeline.
-- `core/llm.py`: OpenAI client setup.
+- `core/llm.py`: model client setup: OpenAI, or any OpenAI-compatible server (vLLM, Ollama, llama.cpp...).
+- `core/traces.py`: optional logging of conversations and thumbs up/down, as fine-tuning data.
+- `training/`: the path to a fine-tuned small model: synthetic questions, a tool-selection eval, distillation and LoRA training (see [training/README.md](training/README.md)).
 - `core/db.py`, `core/analysis.py`, `core/query_analysis.py`: query and analysis helpers.
 - `core/ingest.py`: builds the DB from the original CSV datasets.
 - `pipeline/`: the Kafka ingestion pipeline, including the daily `scheduler` (see below).
@@ -35,7 +37,15 @@ Twelve skills ship today: `head_to_head`, `team_record`, `team_form`, `league_ta
 
 Configuration:
 - `OPENAI_API_KEY`: set it in the environment, or in `config.json` under `OPENAI_API_KEY` (the older `openai_key` also works). Without a key the app runs in keyword mode.
-- `FOOTQA_MODEL`: the model to use. Default `gpt-5-mini`; any OpenAI chat model with tool calling works.
+- `FOOTQA_MODEL`: the model to use. Default `gpt-5-mini`; any chat model with tool calling works.
+- `FOOTQA_LLM_BASE_URL`: use any OpenAI-compatible server instead of OpenAI, e.g. `http://localhost:8080/v1` for llama.cpp, `http://localhost:11434/v1` for Ollama, or a vLLM server. No key needed for a local server; `FOOTQA_LLM_API_KEY` if it needs one. If the model writes its tool calls as text (`<tool_call>{...}</tool_call>`, common with small models), the agent parses those too.
+- `FOOTQA_TRACE_DIR`: log every conversation, and add thumbs up/down buttons, to collect fine-tuning data. Off by default, because traces contain users' questions.
+
+## Moving to a self-hosted small model
+To stop paying per question, the plan is to serve a small open model yourself, fine-tuned on this app's own conversations. [training/README.md](training/README.md) has the details:
+1. **Measure** candidate models with `scripts/eval_routing.py`, which checks whether a model picks the right skills and arguments for synthetic questions with known correct calls, and with the smoke test (`--base-url`).
+2. **Collect data:** trace real conversations (`FOOTQA_TRACE_DIR`), and distill a strong model's verified answers (`scripts/distill.py`).
+3. **Fine-tune** a LoRA adapter (`training/finetune_lora.py`, needs a GPU), check it against the held-out eval, and serve it with vLLM or as a GGUF via `docker compose --profile local-llm`.
 
 ## Smoke test with the real model
 The unit tests use a scripted stand-in for OpenAI. To check the real agent end to end (does the model pick sensible skills, recover from errors, and answer from the data rather than from memory?), run:
@@ -53,7 +63,7 @@ Each case prints PASS, FAIL (with the reason and the answer) or SKIP, along with
 Useful options:
 - `--only <ids>`: run only some cases.
 - `--repeat 3`: run each case several times to spot flaky answers.
-- `--model <name>`: compare models.
+- `--model <name>`: compare models; with `--base-url` any OpenAI-compatible server.
 - `--json report.json`: write a JSON report.
 
 A full run makes about 25 model calls. Add a case to the YAML file whenever you add a skill.
@@ -198,4 +208,5 @@ Covers:
 - every skill, checked against settled historical results;
 - the agent's tool-calling loop, using a scripted stand-in for the OpenAI client;
 - keyword routing and the scheduler;
-- the smoke-test runner, including a check that every fact its cases expect is in the data.
+- the smoke-test runner, including a check that every fact its cases expect is in the data;
+- the training tools: text tool-call parsing, traces and feedback, that every synthetic question's gold call runs and grades as correct, the grader, and the SFT dataset filters.

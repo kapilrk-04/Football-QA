@@ -1,0 +1,9 @@
+# Fine-tuning only (training/finetune_lora.py). Not needed to run the app.
+# Install torch for your CUDA version first if the default wheel doesn't match:
+# https://pytorch.org/get-started/locally/
+torch>=2.4
+transformers>=4.51
+peft>=0.14
+accelerate>=1.0
+# --qlora (4-bit base model) only, NVIDIA GPUs:
+bitsandbytes>=0.45; platform_system == "Linux"

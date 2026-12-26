@@ -116,4 +116,4 @@ def test_cli_without_key_exits_2(monkeypatch, capsys):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.chdir(REPO / "tests")  # no config.json here
     assert smoke.main(["--only", "invincibles"]) == 2
-    assert "No OpenAI key" in capsys.readouterr().err
+    assert "No model configured" in capsys.readouterr().err

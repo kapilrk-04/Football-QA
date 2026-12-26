@@ -1,6 +1,7 @@
 """Smoke test: send real questions through the full agent and check the answers.
 
-Unlike the unit tests, this uses your OpenAI key and model, so it checks
+Unlike the unit tests, this uses a real model (OpenAI by default, or any
+OpenAI-compatible server with --base-url), so it checks
 that the model picks sensible skills, recovers from errors, and answers from
 the data rather than from memory. Each run costs a little API credit
 (roughly 10-20k tokens per case).
@@ -114,7 +115,8 @@ def run_case(agent: FootballAgent, case: Dict[str, Any], fixtures_loaded: bool) 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--only", nargs="+", metavar="ID", help="run only these case ids")
-    parser.add_argument("--model", default=DEFAULT_MODEL, help="OpenAI model (default: %(default)s)")
+    parser.add_argument("--model", default=DEFAULT_MODEL, help="model name (default: %(default)s)")
+    parser.add_argument("--base-url", help="OpenAI-compatible server, e.g. http://localhost:8080/v1 (default: FOOTQA_LLM_BASE_URL or OpenAI)")
     parser.add_argument("--db", default=DB_PATH, help="SQLite file (default: %(default)s)")
     parser.add_argument("--cases", type=Path, default=CASES_FILE)
     parser.add_argument("--repeat", type=int, default=1, help="run each case N times")
@@ -129,9 +131,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(f"unknown case ids: {sorted(unknown)}", file=sys.stderr)
             return 2
         cases = [c for c in cases if c["id"] in args.only]
-    client = make_client()
+    client = make_client(base_url=args.base_url)
     if client is None:
-        print("No OpenAI key: set OPENAI_API_KEY (or put it in config.json). Nothing was run.", file=sys.stderr)
+        print("No model configured: set OPENAI_API_KEY (or put it in config.json), or pass --base-url. Nothing was run.", file=sys.stderr)
         return 2
     agent = FootballAgent(db_file=args.db, client=client, model=args.model)
     fixtures_loaded = has_fixture_data(args.db)

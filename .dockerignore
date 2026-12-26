@@ -5,3 +5,8 @@
 config.json
 *.ipynb
 tests
+models
+data/traces
+data/sft
+data/synth
+runs
